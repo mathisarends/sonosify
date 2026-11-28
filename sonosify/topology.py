@@ -1,6 +1,6 @@
 import httpx2
 
-from .client import DEFAULT_TIMEOUT, SonosClient
+from .client import DEFAULT_TIMEOUT_SECONDS, SonosClient
 from .errors import AmbiguousSpeakerError, SpeakerNotFoundError
 from .models import Group, Speaker
 
@@ -10,11 +10,11 @@ class SonosSystem:
         self,
         speakers: tuple[Speaker, ...],
         groups: tuple[Group, ...],
-        timeout: float = DEFAULT_TIMEOUT,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
         self._speakers = speakers
         self._groups = groups
-        self._timeout = timeout
+        self._timeout_seconds = timeout_seconds
 
     @property
     def speakers(self) -> tuple[Speaker, ...]:
@@ -25,8 +25,8 @@ class SonosSystem:
         return self._groups
 
     @property
-    def timeout(self) -> float:
-        return self._timeout
+    def timeout_seconds(self) -> float:
+        return self._timeout_seconds
 
     def find(
         self,
@@ -71,7 +71,8 @@ class SonosSystem:
         if len(fuzzy) == 1:
             return fuzzy[0]
         if len(fuzzy) > 1:
-            raise AmbiguousSpeakerError(query, [speaker.room_name for speaker in fuzzy])
+            room_names = [speaker.room_name for speaker in fuzzy]
+            raise AmbiguousSpeakerError(query, room_names)
         raise SpeakerNotFoundError(f"no speaker matching {query!r}", query=query)
 
     def coordinator_for(self, speaker: Speaker) -> Speaker:
@@ -94,5 +95,5 @@ class SonosSystem:
         if coordinator:
             speaker = self.coordinator_for(speaker)
         return SonosClient.from_speaker(
-            speaker, timeout=self._timeout, http_client=http_client
+            speaker, timeout_seconds=self._timeout_seconds, http_client=http_client
         )

@@ -5,12 +5,12 @@ from xml.etree import ElementTree
 
 import httpx2
 
-from ._parsing import _find_element, _local_name
 from .errors import NetworkError, UPnPError
-
-_SOAP_ENV_NS = "http://schemas.xmlsoap.org/soap/envelope/"
+from .parsing import _find_element, _local_name
 
 logger = logging.getLogger(__name__)
+
+_SOAP_ENV_NS = "http://schemas.xmlsoap.org/soap/envelope/"
 
 
 async def soap_call(
@@ -59,7 +59,7 @@ def _build_envelope(
         "<s:Body>",
         f'<u:{action} xmlns:u="{escape(service_urn, quote=True)}">',
     ]
-    for key, value in sorted((args or {}).items()):
+    for key, value in sorted(({} if args is None else args).items()):
         safe_key = _safe_tag(key)
         body.append(f"<{safe_key}>{escape(str(value), quote=False)}</{safe_key}>")
     body.extend([f"</u:{action}>", "</s:Body>", "</s:Envelope>"])

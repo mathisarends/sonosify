@@ -1,0 +1,80 @@
+# Changelog
+
+Notable changes to sonosify. The project is pre-1.0: minor releases may break the
+API, and every break is listed here with its migration.
+
+## Unreleased
+
+### Breaking changes
+
+- **Audio clip options are one value object.** `play_audio_clip()`,
+  `play_audio_clip_data()`, `stream_audio_clip()`, and `play_pcm()` take a required
+  keyword-only `options: AudioClipOptions` instead of the separate `app_id`, `name`,
+  `volume`, `priority`, `clip_type`, and `led_behavior` arguments.
+
+  ```python
+  # before
+  await client.play_audio_clip(url, app_id="com.example.agent", volume=30)
+
+  # after
+  from sonosify import AudioClipOptions
+
+  await client.play_audio_clip(
+      url, options=AudioClipOptions(app_id="com.example.agent", volume=30)
+  )
+  ```
+
+  Invalid options now fail when the object is created, with a Pydantic
+  `ValidationError`. It is still a `ValueError`, but its message differs.
+
+- **Durations carry their unit in the name.** Every `timeout` is now
+  `timeout_seconds`, with unchanged values and defaults:
+
+  | Before | After |
+  | --- | --- |
+  | `SonosClient(timeout=)`, `SonosClient.from_speaker(timeout=)` | `timeout_seconds=` |
+  | `SonosController(timeout=, discovery_timeout=)` and the properties of the same names | `timeout_seconds`, `discovery_timeout_seconds` |
+  | `SonosSystem(timeout=)`, `SonosSystem.timeout` | `timeout_seconds` |
+  | `discover(timeout=, discovery_timeout=)` | `timeout_seconds=`, `discovery_timeout_seconds=` |
+  | `SonosClient.play_pcm(timeout=)` | `timeout_seconds=` |
+  | `HostedAudioClip` and `AudioClipStream`: `wait_until_fetched(timeout=)`, `wait_until_finished(timeout=)` | `timeout_seconds=` |
+  | `EventSubscription.next_event(timeout)` | `next_event(timeout_seconds=)`, now keyword-only |
+  | `EventSubscription.events(timeout=)` | `timeout_seconds=` |
+  | `EventSubscription(request_timeout=)` | `request_timeout_seconds=` |
+  | `sonosify.client.DEFAULT_TIMEOUT` | `DEFAULT_TIMEOUT_SECONDS` |
+
+- **`PlayMode` and `TransportState` are no longer re-exported from
+  `sonosify.events`.** Import them from `sonosify`.
+- **Event internals moved.** `sonosify.events.models` keeps the event classes;
+  `EventService`, `ALL_SERVICES`, `DEFAULT_SERVICES`, `normalize_service()`, and
+  `require_service()` live in `sonosify.events.services`, and `event_type()` and
+  `event_path()` in `sonosify.events.registry`. Imports of the public names from
+  `sonosify` and `sonosify.events` are unaffected.
+- **`sonosify.events.parsing.parse_last_change()` is private.** Use
+  `parse_notify_event()`, whose event carries the same data in `values`.
+- **`sonosify` and its subpackages no longer define `__all__`.** A star import
+  therefore also brings in the submodule names; import the names you use.
+- `SonosClient` routes group commands through the new `resolve_transport` callable
+  passed to its constructor, replacing the private `_transport_resolver` attribute.
+- `sonosify.clip.server` no longer contains the hosted and streamed audio types, and
+  `AudioClipServer.add()` takes one of them instead of bytes and a content type.
+
+### Added
+
+- `AudioClipOptions` and `ClipContentType`. `content_type` still accepts the plain
+  strings `"audio/wav"` and `"audio/mpeg"`.
+- `LocalAPIError` is importable from `sonosify`.
+- [smelt](https://github.com/mathisarends/smelt) 0.21.0 enforces the architecture
+  and conventions in `smelt.yml` locally, in pre-commit, and in CI. Its agent skill
+  is checked in under `.agents/skills/smelt/`.
+
+### Changed
+
+- Clip playback moved from `SonosClient` into `sonosify.clip.player`, SSDP search and
+  topology parsing out of `sonosify.discovery`, and event services out of the event
+  models. Both copies of the local address lookup are one helper.
+- No module name starts with an underscore. `sonosify._parsing`, `_playback`, and
+  `_protocol` are now `parsing`, `playback`, and `protocol`; everything in them is
+  still private.
+- Closing a client stops its clip server before its WebSocket.
+- The tests run as native coroutines with `pytest-asyncio`.

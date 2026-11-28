@@ -11,7 +11,13 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from sonosify import ClipPriority, ClipStatus, SonosClient
+from sonosify import (
+    AudioClipOptions,
+    ClipContentType,
+    ClipPriority,
+    ClipStatus,
+    SonosClient,
+)
 
 
 class _Settings(BaseSettings):
@@ -20,12 +26,12 @@ class _Settings(BaseSettings):
     sonos_ip_address: str
 
 
-def _content_type(path: Path) -> str:
+def _content_type(path: Path) -> ClipContentType:
     match path.suffix.lower():
         case ".wav":
-            return "audio/wav"
+            return ClipContentType.WAV
         case ".mp3":
-            return "audio/mpeg"
+            return ClipContentType.MPEG
         case suffix:
             raise ValueError(f"unsupported audio file extension: {suffix or '<none>'}")
 
@@ -38,17 +44,19 @@ async def main(path: Path, volume: int | None) -> None:
         handle = await speaker.play_audio_clip_data(
             audio,
             content_type=_content_type(path),
-            app_id="io.github.mathisarends.sonosify",
-            name=path.name,
-            volume=volume,
-            priority=ClipPriority.HIGH,
+            options=AudioClipOptions(
+                app_id="io.github.mathisarends.sonosify",
+                name=path.name,
+                volume=volume,
+                priority=ClipPriority.HIGH,
+            ),
         )
         print(f"clip scheduled: {handle.id}")
 
-        await handle.wait_until_fetched(timeout=10)
+        await handle.wait_until_fetched(timeout_seconds=10)
         print("audio fetched by player")
 
-        clip = await handle.wait_until_finished(timeout=120)
+        clip = await handle.wait_until_finished(timeout_seconds=120)
         print(f"playback finished with status: {clip.status}")
         if clip.status is not ClipStatus.DONE:
             raise RuntimeError(f"audio clip did not complete: {clip.status}")

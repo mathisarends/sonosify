@@ -1,145 +1,173 @@
 import asyncio
 import socket
+from collections.abc import AsyncIterator
 
 import httpx2
+import pytest
 
-from sonosify.clip.server import _STREAM_END, AudioClipServer
-
-
-def test_clip_server_serves_audio_and_marks_it_fetched() -> None:
-    async def run() -> tuple[bytes, str, bool]:
-        server = AudioClipServer(host="127.0.0.1")
-        try:
-            token, fetched = server.add(b"wav-data", "audio/wav")
-            async with httpx2.AsyncClient() as client:
-                await client.head(f"http://127.0.0.1:{server.port}/{token}")
-                assert fetched.is_set() is False
-                response = await client.get(f"http://127.0.0.1:{server.port}/{token}")
-            await asyncio.wait_for(fetched.wait(), timeout=1.0)
-            return response.content, response.headers["content-type"], fetched.is_set()
-        finally:
-            server.close()
-
-    content, content_type, fetched = asyncio.run(run())
-
-    assert content == b"wav-data"
-    assert content_type == "audio/wav"
-    assert fetched is True
+from sonosify import ClipContentType
+from sonosify.clip.media import (
+    _HostedAudio,  # smelt: ignore[TST002] -- the server only accepts this internal type
+    _StreamedAudio,  # smelt: ignore[TST002] -- the server only accepts this internal type
+)
+from sonosify.clip.server import AudioClipServer
 
 
-def test_clip_server_returns_not_found_after_removal() -> None:
-    async def run() -> int:
-        server = AudioClipServer(host="127.0.0.1")
-        try:
-            token, _ = server.add(b"audio", "audio/mpeg")
-            server.remove(token)
-            async with httpx2.AsyncClient() as client:
-                response = await client.get(f"http://127.0.0.1:{server.port}/{token}")
-            return response.status_code
-        finally:
-            server.close()
-
-    assert asyncio.run(run()) == 404
+@pytest.fixture
+async def server() -> AsyncIterator[AudioClipServer]:
+    server = AudioClipServer(host="127.0.0.1")
+    yield server
+    await asyncio.to_thread(server.close)
 
 
-def test_clip_server_streams_before_body_is_complete() -> None:
-    async def run() -> tuple[bytes, str, bool]:
-        server = AudioClipServer(host="127.0.0.1")
-        try:
-            token, streamed = server.add_stream("audio/wav")
+def _url(server: AudioClipServer, token: str) -> str:
+    return f"http://127.0.0.1:{server.port}/{token}"
 
-            async def read() -> tuple[bytes, str]:
-                async with (
-                    httpx2.AsyncClient() as client,
-                    client.stream(
-                        "GET", f"http://127.0.0.1:{server.port}/{token}"
-                    ) as response,
-                ):
-                    content = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        content.extend(chunk)
-                    return bytes(content), response.headers["transfer-encoding"]
 
-            reader = asyncio.create_task(read())
-            await asyncio.wait_for(streamed.requested.wait(), timeout=1.0)
-            await streamed.queue.put(b"first")
-            await asyncio.sleep(0)
-            assert reader.done() is False
-            await streamed.queue.put(b"-second")
-            await streamed.queue.put(_STREAM_END)
-            content, encoding = await asyncio.wait_for(reader, timeout=1.0)
-            return content, encoding, streamed.requested.is_set()
-        finally:
-            server.close()
+async def test_clip_server_serves_audio_and_marks_it_fetched(
+    server: AudioClipServer,
+) -> None:
+    hosted = _HostedAudio(b"wav-data", ClipContentType.WAV)
+    token = server.add(hosted)
 
-    content, encoding, requested = asyncio.run(run())
+    async with httpx2.AsyncClient() as client:
+        head = await client.head(_url(server, token))
+        fetched_by_head = hosted.fetched
+        response = await client.get(_url(server, token))
+        await asyncio.wait_for(hosted.wait_until_fetched(), timeout=1.0)
+        repeated = await client.get(_url(server, token))
 
+    assert head.headers["content-length"] == "8"
+    assert fetched_by_head is False
+    assert response.content == b"wav-data"
+    assert response.headers["content-type"] == "audio/wav"
+    assert hosted.fetched is True
+    assert repeated.status_code == 404
+
+
+async def test_clip_server_returns_not_found_after_removal(
+    server: AudioClipServer,
+) -> None:
+    token = server.add(_HostedAudio(b"audio", ClipContentType.MPEG))
+    server.remove(token)
+
+    async with httpx2.AsyncClient() as client:
+        response = await client.get(_url(server, token))
+        head = await client.head(_url(server, token))
+
+    assert response.status_code == 404
+    assert head.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("content_type", "suffix"),
+    [(ClipContentType.MPEG, ".mp3"), (ClipContentType.WAV, ".wav")],
+)
+async def test_clip_server_names_tokens_after_the_media_type(
+    server: AudioClipServer, content_type: ClipContentType, suffix: str
+) -> None:
+    assert server.add(_HostedAudio(b"audio", content_type)).endswith(suffix)
+    assert server.add(_StreamedAudio(content_type)).endswith(suffix)
+
+
+async def test_head_request_does_not_claim_a_stream(server: AudioClipServer) -> None:
+    streamed = _StreamedAudio(ClipContentType.WAV)
+    token = server.add(streamed)
+
+    async with httpx2.AsyncClient() as client:
+        response = await client.head(_url(server, token))
+
+    assert response.headers["content-type"] == "audio/wav"
+    assert streamed.requested is False
+    assert streamed.claim() is True
+
+
+async def test_clip_server_streams_before_body_is_complete(
+    server: AudioClipServer,
+) -> None:
+    streamed = _StreamedAudio(ClipContentType.WAV)
+    token = server.add(streamed)
+
+    async def read() -> tuple[bytes, str]:
+        async with (
+            httpx2.AsyncClient() as client,
+            client.stream("GET", _url(server, token)) as response,
+        ):
+            content = bytearray()
+            async for chunk in response.aiter_bytes():
+                content.extend(chunk)
+            return bytes(content), response.headers["transfer-encoding"]
+
+    reader = asyncio.create_task(read())
+    await asyncio.wait_for(streamed.wait_until_requested(), timeout=1.0)
+    await streamed.put(b"first")
+    await asyncio.sleep(0)
+    finished_early = reader.done()
+    await streamed.put(b"-second")
+    await streamed.finish()
+    content, encoding = await asyncio.wait_for(reader, timeout=1.0)
+
+    assert finished_early is False
     assert content == b"first-second"
     assert encoding == "chunked"
-    assert requested is True
+    assert streamed.requested is True
 
 
-def test_clip_server_rejects_a_second_stream_request() -> None:
-    async def run() -> int:
-        server = AudioClipServer(host="127.0.0.1")
-        try:
-            token, streamed = server.add_stream("audio/wav")
-            first = httpx2.AsyncClient()
-            request = asyncio.create_task(
-                first.get(f"http://127.0.0.1:{server.port}/{token}")
-            )
-            await asyncio.wait_for(streamed.requested.wait(), timeout=1.0)
-            async with httpx2.AsyncClient() as second:
-                response = await second.get(f"http://127.0.0.1:{server.port}/{token}")
-            await streamed.queue.put(_STREAM_END)
-            await request
-            await first.aclose()
-            return response.status_code
-        finally:
-            server.close()
+async def test_clip_server_rejects_a_second_stream_request(
+    server: AudioClipServer,
+) -> None:
+    streamed = _StreamedAudio(ClipContentType.WAV)
+    token = server.add(streamed)
 
-    assert asyncio.run(run()) == 409
+    async with httpx2.AsyncClient() as first, httpx2.AsyncClient() as second:
+        request = asyncio.create_task(first.get(_url(server, token)))
+        await asyncio.wait_for(streamed.wait_until_requested(), timeout=1.0)
+        response = await second.get(_url(server, token))
+        await streamed.finish()
+        await asyncio.wait_for(request, timeout=1.0)
+
+    assert response.status_code == 409
 
 
-def test_clip_server_close_unblocks_a_live_stream() -> None:
-    async def run() -> None:
-        server = AudioClipServer(host="127.0.0.1")
-        token, streamed = server.add_stream("audio/wav")
-        client = httpx2.AsyncClient()
-        request = asyncio.create_task(
-            client.get(f"http://127.0.0.1:{server.port}/{token}")
-        )
-        await asyncio.wait_for(streamed.requested.wait(), timeout=1.0)
+async def test_clip_server_close_unblocks_a_live_stream() -> None:
+    server = AudioClipServer(host="127.0.0.1")
+    streamed = _StreamedAudio(ClipContentType.WAV)
+    token = server.add(streamed)
+
+    async with httpx2.AsyncClient() as client:
+        request = asyncio.create_task(client.get(_url(server, token)))
+        await asyncio.wait_for(streamed.wait_until_requested(), timeout=1.0)
         await asyncio.wait_for(asyncio.to_thread(server.close), timeout=1.0)
-        await asyncio.gather(request, return_exceptions=True)
-        await client.aclose()
+        await asyncio.wait_for(
+            asyncio.gather(request, return_exceptions=True), timeout=1.0
+        )
 
-    asyncio.run(run())
+    assert streamed.closed is True
 
 
-def test_audio_stream_socket_disables_nagle(monkeypatch) -> None:
-    async def run() -> None:
-        server = AudioClipServer(host="127.0.0.1")
-        token, streamed = server.add_stream("audio/wav")
-        handler = server._server.RequestHandlerClass
-        serve = handler._stream
-        nodelay = []
+async def test_audio_stream_socket_disables_nagle(
+    server: AudioClipServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    accepted: list[socket.socket] = []
+    accept = socket.socket.accept
 
-        def inspect_socket(request, audio):
-            nodelay.append(
-                request.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
-            )
-            return serve(request, audio)
+    def record(listener: socket.socket) -> tuple[socket.socket, object]:
+        connection, address = accept(listener)
+        # The duplicate shares its options but outlives the server's own handle.
+        accepted.append(connection.dup())
+        return connection, address
 
-        monkeypatch.setattr(handler, "_stream", inspect_socket)
-        try:
-            await streamed.queue.put(b"pcm")
-            await streamed.queue.put(_STREAM_END)
-            async with httpx2.AsyncClient() as client:
-                response = await client.get(f"http://127.0.0.1:{server.port}/{token}")
-            assert response.content == b"pcm"
-            assert nodelay == [1]
-        finally:
-            server.close()
+    monkeypatch.setattr(socket.socket, "accept", record)
+    streamed = _StreamedAudio(ClipContentType.WAV)
+    token = server.add(streamed)
+    await streamed.put(b"pcm")
+    await streamed.finish()
 
-    asyncio.run(run())
+    async with httpx2.AsyncClient() as client:
+        response = await client.get(_url(server, token))
+        (connection,) = accepted
+        nodelay = connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+    connection.close()
+
+    assert response.content == b"pcm"
+    assert nodelay

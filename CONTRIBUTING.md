@@ -13,14 +13,14 @@ a pull request merged.
 ## Getting set up
 
 Clone the repository and install the `dev` dependency group (pytest, ruff,
-pre-commit):
+smelt, pre-commit):
 
 ```powershell
 uv sync --dev
 ```
 
-Install the pre-commit hooks so formatting/linting issues are caught before
-they reach CI:
+Install the pre-commit hooks so formatting, linting, and architecture issues are
+caught before they reach CI:
 
 ```powershell
 uv run pre-commit install
@@ -36,6 +36,17 @@ Tests live under `tests/` and mirror the package layout in `sonosify/`. Prefer
 unit tests that don't require real hardware; if a change needs verification
 against an actual Sonos speaker, note that in the pull request description.
 
+Write asynchronous tests as `async def test_...`; `pytest-asyncio` runs them.
+Test through the public API and observable behavior. `smelt` rejects access to
+private names; where a test is about an internal boundary, keep the exception on
+the imported name and give it a reason:
+
+```python
+from sonosify.parsing import (
+    _local_name,  # smelt: ignore[TST002] -- shared parsing primitive
+)
+```
+
 ## Linting and formatting
 
 The project uses [ruff](https://docs.astral.sh/ruff/) for both linting and
@@ -49,28 +60,58 @@ uv run ruff format .
 `ruff format --check .` (without modifying files) is what CI runs, so run the
 plain `ruff format .` locally first if it reports issues.
 
+## Architecture and conventions
+
+[smelt](https://github.com/mathisarends/smelt) checks what ruff cannot see:
+layers and their allowed dependencies, third-party imports per layer, naming and
+visibility conventions, and test quality. The policy is `smelt.yml`; deviations
+from a rule's default are explained there.
+
+```powershell
+uv run smelt check                          # everything
+uv run smelt check --staged                 # what the pre-commit hook checks
+uv run smelt explain CPX009                 # why a rule exists and how to fix a finding
+uv run smelt context sonosify/clip --guide  # the rules for what you are editing
+```
+
+There is no debt baseline: every finding is fixed or suppressed on its line with
+a reason (`# smelt: ignore[CODE] -- reason`). Add new modules to a layer in
+`smelt.yml`; a module without one fails the check.
+
+The matching agent skill is checked in under `.agents/skills/smelt/`. It is
+generated, so update it together with the pinned `smelt-cli` version instead of
+editing it: `uv run smelt skill install`.
+
 ## Matching CI
 
 CI (`.github/workflows/ci.yaml`) runs on Python 3.13 and 3.14 and executes, in
-order: `ruff check`, `ruff format --check`, then `pytest`. Running the same
-three commands locally before pushing will catch almost everything CI would
+order: `ruff check`, `ruff format --check`, `smelt check`, then `pytest`. Running
+the same commands locally before pushing will catch almost everything CI would
 flag:
 
 ```powershell
 uv run ruff check .
 uv run ruff format --check .
+uv run smelt check --fail-on warning
 uv run pytest
 ```
 
 ## Project layout
 
 - `sonosify/client.py` — speaker commands and client lifecycle
+- `sonosify/controller.py` — managed clients of one household
+- `sonosify/discovery.py` — finding players; `ssdp.py` searches the network and
+  `zone_groups.py` parses the household's topology
+- `sonosify/topology.py` — snapshot of speakers and groups
 - `sonosify/models.py` — shared data models and playback enums
-- `sonosify/_protocol.py` — internal UPnP routes, Control API namespaces and payloads
-- `sonosify/_parsing.py` — shared internal XML, header, and scalar parsing helpers
-- `sonosify/_playback.py` — internal shuffle/repeat mapping
-- `sonosify/clip/` — audio clip models, validation, serving, and streaming
-- `sonosify/events/` — event models, parsing, routing, and subscriptions
+- `sonosify/soap.py`, `sonosify/didl.py` — UPnP transport and metadata
+- `sonosify/protocol.py` — internal UPnP routes, Control API namespaces and payloads
+- `sonosify/parsing.py` — shared internal XML, header, and scalar parsing helpers
+- `sonosify/network.py` — choosing the local address that reaches a player
+- `sonosify/playback.py` — internal shuffle/repeat mapping
+- `sonosify/clip/` — audio clips: models and options, `player.py` for playback,
+  `media.py` for hosted and streamed audio, `server.py` and `websocket.py` for I/O
+- `sonosify/events/` — event models, services, parsing, routing, and subscriptions
 - `examples/` — small runnable scripts demonstrating the core API
 - `tests/` — the test suite
 
@@ -83,8 +124,11 @@ paired.
 
 - Keep pull requests focused; unrelated refactors make review harder.
 - Add or update tests for any behavior change.
-- Update `README.md` if you add, rename, or remove a public API symbol — the
-  `sonosify.__init__` export list is expected to stay accurate.
+- Update `README.md` if you add, rename, or remove a public API symbol, and keep
+  the exports of `sonosify/__init__.py` complete. A name is exported by importing
+  it under its own alias (`from .client import SonosClient as SonosClient`).
+- Record user-visible changes in `CHANGELOG.md` under `Unreleased`, with a
+  migration note if they break callers.
 - Conventional, descriptive commit messages (e.g. `fix(client): ...`,
   `feat(events): ...`) are appreciated but not required.
 

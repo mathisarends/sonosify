@@ -1,10 +1,10 @@
+from sonosify import Favorite, Track
 from sonosify.didl import (
     parse_favorites,
     parse_track_metadata,
     radio_metadata,
     radio_uri,
 )
-from sonosify.models import Favorite, Track
 
 
 def test_parse_track_metadata_reads_didl_fields() -> None:

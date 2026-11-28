@@ -1,9 +1,7 @@
-import asyncio
-
 import httpx2
 import pytest
 
-from sonosify.errors import NetworkError, UPnPError
+from sonosify import NetworkError, UPnPError
 from sonosify.soap import soap_call
 
 
@@ -14,7 +12,7 @@ def _client(
     return httpx2.AsyncClient(transport=transport, **kwargs)
 
 
-def test_soap_call_sorts_and_escapes_envelope_args() -> None:
+async def test_soap_call_sorts_and_escapes_envelope_args() -> None:
     requests: list[httpx2.Request] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
@@ -27,24 +25,21 @@ def test_soap_call_sorts_and_escapes_envelope_args() -> None:
             ),
         )
 
-    async def run() -> None:
-        async with _client(httpx2.MockTransport(handler)) as client:
-            await soap_call(
-                client,
-                "http://host/Control",
-                "urn:test",
-                "DoThing",
-                {"B": "x&y", "A": "1"},
-            )
-
-    asyncio.run(run())
+    async with _client(httpx2.MockTransport(handler)) as client:
+        await soap_call(
+            client,
+            "http://host/Control",
+            "urn:test",
+            "DoThing",
+            {"B": "x&y", "A": "1"},
+        )
 
     envelope = requests[0].content.decode()
     assert envelope.index("<A>1</A>") < envelope.index("<B>x&amp;y</B>")
     assert requests[0].headers["SOAPACTION"] == '"urn:test#DoThing"'
 
 
-def test_soap_call_parses_successful_response() -> None:
+async def test_soap_call_parses_successful_response() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         assert request.headers["SOAPACTION"] == '"urn:test#GetVolume"'
         return httpx2.Response(
@@ -57,16 +52,12 @@ def test_soap_call_parses_successful_response() -> None:
             ),
         )
 
-    async def run() -> dict[str, str]:
-        async with _client(httpx2.MockTransport(handler)) as client:
-            return await soap_call(
-                client, "http://host/Control", "urn:test", "GetVolume"
-            )
-
-    assert asyncio.run(run()) == {"CurrentVolume": "23"}
+    async with _client(httpx2.MockTransport(handler)) as client:
+        result = await soap_call(client, "http://host/Control", "urn:test", "GetVolume")
+    assert result == {"CurrentVolume": "23"}
 
 
-def test_soap_call_raises_upnp_error_on_server_fault() -> None:
+async def test_soap_call_raises_upnp_error_on_server_fault() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
             500,
@@ -85,14 +76,14 @@ def test_soap_call_raises_upnp_error_on_server_fault() -> None:
             await soap_call(client, "http://host/Control", "urn:test", "Play")
 
     with pytest.raises(UPnPError) as excinfo:
-        asyncio.run(run())
+        await run()
     assert excinfo.value.code == "701"
     assert "Transition not available" in str(excinfo.value)
     with pytest.raises(AttributeError):
-        excinfo.value.code = "0"  # type: ignore[misc]
+        excinfo.value.code = "0"
 
 
-def test_soap_call_raises_http_error_when_fault_has_no_upnp_error() -> None:
+async def test_soap_call_raises_http_error_when_fault_has_no_upnp_error() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
             500,
@@ -108,10 +99,10 @@ def test_soap_call_raises_http_error_when_fault_has_no_upnp_error() -> None:
             await soap_call(client, "http://host/Control", "urn:test", "Play")
 
     with pytest.raises(httpx2.HTTPStatusError):
-        asyncio.run(run())
+        await run()
 
 
-def test_soap_call_raises_http_error_for_unparseable_server_error() -> None:
+async def test_soap_call_raises_http_error_for_unparseable_server_error() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(500, text="internal error")
 
@@ -120,10 +111,10 @@ def test_soap_call_raises_http_error_for_unparseable_server_error() -> None:
             await soap_call(client, "http://host/Control", "urn:test", "Play")
 
     with pytest.raises(httpx2.HTTPStatusError):
-        asyncio.run(run())
+        await run()
 
 
-def test_soap_call_translates_network_timeout() -> None:
+async def test_soap_call_translates_network_timeout() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectTimeout("timed out", request=request)
 
@@ -132,10 +123,10 @@ def test_soap_call_translates_network_timeout() -> None:
             await soap_call(client, "http://host/Control", "urn:test", "Play")
 
     with pytest.raises(NetworkError, match="timed out"):
-        asyncio.run(run())
+        await run()
 
 
-def test_soap_call_translates_other_request_errors() -> None:
+async def test_soap_call_translates_other_request_errors() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError("connection refused", request=request)
 
@@ -144,21 +135,19 @@ def test_soap_call_translates_other_request_errors() -> None:
             await soap_call(client, "http://host/Control", "urn:test", "Play")
 
     with pytest.raises(NetworkError, match="failed"):
-        asyncio.run(run())
+        await run()
 
 
-def test_soap_call_returns_empty_dict_for_non_ok_success_status() -> None:
+async def test_soap_call_returns_empty_dict_for_non_ok_success_status() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(204)
 
-    async def run() -> dict[str, str]:
-        async with _client(httpx2.MockTransport(handler)) as client:
-            return await soap_call(client, "http://host/Control", "urn:test", "Play")
-
-    assert asyncio.run(run()) == {}
+    async with _client(httpx2.MockTransport(handler)) as client:
+        result = await soap_call(client, "http://host/Control", "urn:test", "Play")
+    assert result == {}
 
 
-def test_soap_call_raises_http_error_when_upnp_error_has_no_details() -> None:
+async def test_soap_call_raises_http_error_when_upnp_error_has_no_details() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
             500,
@@ -175,4 +164,4 @@ def test_soap_call_raises_http_error_when_upnp_error_has_no_details() -> None:
             await soap_call(client, "http://host/Control", "urn:test", "Play")
 
     with pytest.raises(httpx2.HTTPStatusError):
-        asyncio.run(run())
+        await run()

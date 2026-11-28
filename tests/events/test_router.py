@@ -3,7 +3,7 @@ import logging
 
 import pytest
 
-from sonosify.events import (
+from sonosify import (
     AVTransportEvent,
     EventRouter,
     QueueEvent,
@@ -13,15 +13,12 @@ from sonosify.events import (
 )
 
 
-def _dispatch(router: EventRouter, *events: SonosEvent) -> None:
-    async def run() -> None:
-        for event in events:
-            await router.dispatch(event)
-
-    asyncio.run(run())
+async def _dispatch(router: EventRouter, *events: SonosEvent) -> None:
+    for event in events:
+        await router.dispatch(event)
 
 
-def test_handler_only_receives_its_registered_event_type() -> None:
+async def test_handler_only_receives_its_registered_event_type() -> None:
     router = EventRouter()
     seen: list[SonosEvent] = []
 
@@ -29,12 +26,12 @@ def test_handler_only_receives_its_registered_event_type() -> None:
     def handle(event: AVTransportEvent) -> None:
         seen.append(event)
 
-    _dispatch(router, AVTransportEvent(), RenderingControlEvent())
+    await _dispatch(router, AVTransportEvent(), RenderingControlEvent())
 
     assert seen == [AVTransportEvent()]
 
 
-def test_handler_can_register_for_several_event_types() -> None:
+async def test_handler_can_register_for_several_event_types() -> None:
     router = EventRouter()
     seen: list[str] = []
 
@@ -42,12 +39,12 @@ def test_handler_can_register_for_several_event_types() -> None:
     def handle(event: SonosEvent) -> None:
         seen.append(event.service)
 
-    _dispatch(router, RenderingControlEvent(), QueueEvent(), AVTransportEvent())
+    await _dispatch(router, RenderingControlEvent(), QueueEvent(), AVTransportEvent())
 
     assert seen == ["rendering_control", "queue"]
 
 
-def test_bare_decorator_receives_every_event() -> None:
+async def test_bare_decorator_receives_every_event() -> None:
     router = EventRouter()
     seen: list[SonosEvent] = []
 
@@ -55,12 +52,14 @@ def test_bare_decorator_receives_every_event() -> None:
     def handle(event: SonosEvent) -> None:
         seen.append(event)
 
-    _dispatch(router, AVTransportEvent(), UnknownSonosEvent(service="nonexistent"))
+    await _dispatch(
+        router, AVTransportEvent(), UnknownSonosEvent(service="nonexistent")
+    )
 
     assert len(seen) == 2
 
 
-def test_async_handlers_are_awaited() -> None:
+async def test_async_handlers_are_awaited() -> None:
     router = EventRouter()
     seen: list[int] = []
 
@@ -69,12 +68,12 @@ def test_async_handlers_are_awaited() -> None:
         await asyncio.sleep(0)
         seen.append(1)
 
-    _dispatch(router, AVTransportEvent())
+    await _dispatch(router, AVTransportEvent())
 
     assert seen == [1]
 
 
-def test_handlers_run_in_registration_order() -> None:
+async def test_handlers_run_in_registration_order() -> None:
     router = EventRouter()
     order: list[str] = []
 
@@ -86,12 +85,12 @@ def test_handlers_run_in_registration_order() -> None:
     async def second(event: AVTransportEvent) -> None:
         order.append("second")
 
-    _dispatch(router, AVTransportEvent())
+    await _dispatch(router, AVTransportEvent())
 
     assert order == ["first", "second"]
 
 
-def test_failing_handler_does_not_stop_the_remaining_handlers() -> None:
+async def test_failing_handler_does_not_stop_the_remaining_handlers() -> None:
     router = EventRouter()
     seen: list[str] = []
 
@@ -107,12 +106,12 @@ def test_failing_handler_does_not_stop_the_remaining_handlers() -> None:
     def survivor(event: SonosEvent) -> None:
         seen.append(event.service)
 
-    _dispatch(router, AVTransportEvent(), RenderingControlEvent())
+    await _dispatch(router, AVTransportEvent(), RenderingControlEvent())
 
     assert seen == ["av_transport", "rendering_control"]
 
 
-def test_failing_handler_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+async def test_failing_handler_is_logged(caplog: pytest.LogCaptureFixture) -> None:
     router = EventRouter()
 
     @router.on()
@@ -120,13 +119,13 @@ def test_failing_handler_is_logged(caplog: pytest.LogCaptureFixture) -> None:
         raise RuntimeError("boom")
 
     with caplog.at_level(logging.ERROR, logger="sonosify.events"):
-        _dispatch(router, AVTransportEvent())
+        await _dispatch(router, AVTransportEvent())
 
     assert "broken" in caplog.text
     assert "boom" in caplog.text
 
 
-def test_handler_cancellation_still_propagates() -> None:
+async def test_handler_cancellation_still_propagates() -> None:
     router = EventRouter()
 
     @router.on()
@@ -134,7 +133,7 @@ def test_handler_cancellation_still_propagates() -> None:
         raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        _dispatch(router, AVTransportEvent())
+        await _dispatch(router, AVTransportEvent())
 
 
 def test_decorator_returns_the_original_handler() -> None:

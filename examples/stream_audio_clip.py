@@ -15,6 +15,7 @@ from collections.abc import AsyncIterable, AsyncIterator
 from time import perf_counter
 
 from sonosify import (
+    AudioClipOptions,
     ClipPriority,
     ClipType,
     SonosClient,
@@ -66,23 +67,25 @@ async def _stream_audio(
     *,
     prebuffer_seconds: float,
     volume: int | None,
-    playback_timeout: float,
+    playback_timeout_seconds: float,
     started: float,
 ) -> None:
     bytes_per_second = _SAMPLE_RATE * _CHANNELS * _SAMPLE_WIDTH
     prebuffer_bytes = int(prebuffer_seconds * bytes_per_second)
     stream = await client.stream_audio_clip(
-        app_id="sonosify.streaming-example",
-        name="Streaming example",
-        volume=volume,
-        priority=ClipPriority.HIGH,
-        clip_type=ClipType.CUSTOM,
+        options=AudioClipOptions(
+            app_id="sonosify.streaming-example",
+            name="Streaming example",
+            volume=volume,
+            priority=ClipPriority.HIGH,
+            clip_type=ClipType.CUSTOM,
+        ),
         prebuffer_bytes=prebuffer_bytes,
     )
     _report(started, f"stream ready; buffering {prebuffer_seconds:.2f}s of audio")
 
     async def report_fetch() -> None:
-        await stream.wait_until_fetched(timeout=5.0)
+        await stream.wait_until_fetched(timeout_seconds=5.0)
         _report(started, "player opened the chunked HTTP stream")
 
     fetch_reporter = asyncio.create_task(report_fetch())
@@ -109,7 +112,9 @@ async def _stream_audio(
         await stream.end()
         _report(started, "producer ended; Sonos is playing buffered audio")
         await fetch_reporter
-        result = await stream.wait_until_finished(timeout=playback_timeout)
+        result = await stream.wait_until_finished(
+            timeout_seconds=playback_timeout_seconds
+        )
         _report(started, f"playback finished with status {result.status}")
     except BaseException:
         fetch_reporter.cancel()
@@ -141,7 +146,7 @@ async def _main(args: argparse.Namespace) -> None:
             chunks,
             prebuffer_seconds=args.prebuffer,
             volume=args.volume,
-            playback_timeout=args.duration + 15.0,
+            playback_timeout_seconds=args.duration + 15.0,
             started=started,
         )
 

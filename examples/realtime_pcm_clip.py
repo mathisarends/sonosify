@@ -15,6 +15,7 @@ from collections.abc import AsyncIterable, AsyncIterator
 from pathlib import Path
 
 from sonosify import (
+    AudioClipOptions,
     ClipPriority,
     ClipType,
     SonosClient,
@@ -69,11 +70,13 @@ async def _main(args: argparse.Namespace) -> None:
             _pcm48_stereo(_pcm_file(args.pcm_file)),
             sample_rate=48_000,
             channels=2,
-            app_id="sonosify.realtime-pcm",
-            name="Realtime PCM",
-            volume=args.volume,
-            priority=ClipPriority.HIGH,
-            clip_type=ClipType.CUSTOM,
+            options=AudioClipOptions(
+                app_id="sonosify.realtime-pcm",
+                name="Realtime PCM",
+                volume=args.volume,
+                priority=ClipPriority.HIGH,
+                clip_type=ClipType.CUSTOM,
+            ),
         )
         print(f"clip finished: {result.status}")
 

@@ -1,7 +1,6 @@
 import asyncio
 import contextlib
 import logging
-import socket
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Self
@@ -9,25 +8,20 @@ from xml.etree import ElementTree
 
 import httpx2
 
-from .._parsing import _int_or_none, _parse_headers
 from ..errors import SubscriptionError
-from .models import (
-    DEFAULT_SERVICES,
-    EventService,
-    SonosEvent,
-    SubscriptionLost,
-    SubscriptionRestored,
-    event_path,
-    require_service,
-)
+from ..network import _local_ip_for
+from ..parsing import _int_or_none, _parse_headers
+from .models import SonosEvent, SubscriptionLost, SubscriptionRestored
 from .parsing import parse_notify_event
+from .registry import event_path
 from .router import EventHandler, EventRouter
+from .services import DEFAULT_SERVICES, EventService, require_service
 
-_MIN_RENEW_INTERVAL = 15.0
-_RETRY_INTERVAL = 5.0
-_MAX_RETRY_INTERVAL = 60.0
+logger = logging.getLogger("sonosify.events")
 
-_logger = logging.getLogger("sonosify.events")
+_MIN_RENEW_INTERVAL_SECONDS = 15.0
+_RETRY_INTERVAL_SECONDS = 5.0
+_MAX_RETRY_INTERVAL_SECONDS = 60.0
 
 
 class EventSubscription:
@@ -40,7 +34,7 @@ class EventSubscription:
         callback_host: str | None = None,
         callback_port: int = 0,
         timeout_seconds: int = 300,
-        request_timeout: float = 15.0,
+        request_timeout_seconds: float = 15.0,
     ) -> None:
         self._ip = ip
         self._port = port
@@ -48,7 +42,7 @@ class EventSubscription:
         self._callback_host = callback_host
         self._callback_port = callback_port
         self._timeout_seconds = timeout_seconds
-        self._http = httpx2.AsyncClient(timeout=request_timeout)
+        self._http = httpx2.AsyncClient(timeout=request_timeout_seconds)
         self._events: asyncio.Queue[SonosEvent] = asyncio.Queue()
         self._router = EventRouter()
         self._server: asyncio.AbstractServer | None = None
@@ -84,6 +78,13 @@ class EventSubscription:
     def failing_services(self) -> tuple[EventService, ...]:
         return tuple(self._failures)
 
+    async def __aenter__(self) -> Self:
+        await self.start()
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        await self.close()
+
     @property
     def callback_host(self) -> str | None:
         return self._callback_host
@@ -95,13 +96,6 @@ class EventSubscription:
     @property
     def timeout_seconds(self) -> int:
         return self._timeout_seconds
-
-    async def __aenter__(self) -> Self:
-        await self.start()
-        return self
-
-    async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
-        await self.close()
 
     def __aiter__(self) -> AsyncIterator[SonosEvent]:
         return self
@@ -160,16 +154,15 @@ class EventSubscription:
             await self.close()
             raise
 
-    async def next_event(self, timeout: float | None = None) -> SonosEvent:
-        if timeout is None:
+    async def next_event(self, *, timeout_seconds: float | None = None) -> SonosEvent:
+        async with asyncio.timeout(timeout_seconds):
             return await self._events.get()
-        return await asyncio.wait_for(self._events.get(), timeout=timeout)
 
     async def events(
-        self, *, timeout: float | None = None
+        self, *, timeout_seconds: float | None = None
     ) -> AsyncIterator[SonosEvent]:
         while True:
-            yield await self.next_event(timeout=timeout)
+            yield await self.next_event(timeout_seconds=timeout_seconds)
 
     async def close(self) -> None:
         if self._renewals is not None:
@@ -201,9 +194,9 @@ class EventSubscription:
         try:
             await self._serve_notify(reader, writer)
         except (OSError, EOFError, asyncio.IncompleteReadError) as error:
-            _logger.debug("callback connection from %s failed: %r", self._ip, error)
+            logger.debug("callback connection from %s failed: %r", self._ip, error)
         except asyncio.LimitOverrunError as error:
-            _logger.warning("oversized callback request headers: %r", error)
+            logger.warning("oversized callback request headers: %r", error)
         finally:
             writer.close()
             with contextlib.suppress(OSError, asyncio.IncompleteReadError):
@@ -235,7 +228,7 @@ class EventSubscription:
                     )
                 )
             except (ElementTree.ParseError, ValueError) as error:
-                _logger.warning("unusable NOTIFY on %s: %r", path, error)
+                logger.warning("unusable NOTIFY on %s: %r", path, error)
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
         await writer.drain()
 
@@ -247,24 +240,25 @@ class EventSubscription:
         silent forever. While a service is failing the loop retries with a
         short backoff instead of waiting for the next half-life.
         """
-        interval = max(self._timeout_seconds / 2, _MIN_RENEW_INTERVAL)
+        interval = max(self._timeout_seconds / 2, _MIN_RENEW_INTERVAL_SECONDS)
         delay = interval
-        retry = _RETRY_INTERVAL
+        retry = _RETRY_INTERVAL_SECONDS
         while True:
             await asyncio.sleep(delay)
             if await self._renew_all():
                 delay = retry
-                retry = min(retry * 2, _MAX_RETRY_INTERVAL)
+                retry = min(retry * 2, _MAX_RETRY_INTERVAL_SECONDS)
             else:
                 delay = interval
-                retry = _RETRY_INTERVAL
+                retry = _RETRY_INTERVAL_SECONDS
 
     async def _renew_all(self) -> dict[EventService, Exception]:
         failures: dict[EventService, Exception] = {}
         for service, sid in list(self._subscriptions.items()):
             try:
                 self._subscriptions[service] = await self._renew(service, sid)
-            except Exception as error:  # noqa: BLE001
+            except Exception as error:
+                # An unexpected error must not end the renewal loop either.
                 failures[service] = error
         self._report_health(failures)
         return failures
@@ -274,7 +268,7 @@ class EventSubscription:
         previous, self._failures = self._failures, failures
         if failures and set(failures) != set(previous):
             error = next(iter(failures.values()))
-            _logger.warning(
+            logger.warning(
                 "%s stopped renewing %s: %r",
                 self._ip,
                 ", ".join(failures),
@@ -284,7 +278,7 @@ class EventSubscription:
                 SubscriptionLost(affected_services=tuple(failures), error=f"{error!r}")
             )
         elif previous and not failures:
-            _logger.info("%s renewed %s again", self._ip, ", ".join(previous))
+            logger.info("%s renewed %s again", self._ip, ", ".join(previous))
             self._events.put_nowait(
                 SubscriptionRestored(affected_services=tuple(previous))
             )
@@ -321,9 +315,3 @@ class EventSubscription:
 
     def _event_url(self, service: EventService) -> str:
         return f"http://{self._ip}:{self._port}{event_path(service)}"
-
-
-def _local_ip_for(remote_ip: str) -> str:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.connect((remote_ip, 1400))
-        return sock.getsockname()[0]

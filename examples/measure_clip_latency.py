@@ -17,7 +17,13 @@ import struct
 from pathlib import Path
 from time import perf_counter
 
-from sonosify import ClipPriority, ClipType, SonosClient, streaming_wav_header
+from sonosify import (
+    AudioClipOptions,
+    ClipPriority,
+    ClipType,
+    SonosClient,
+    streaming_wav_header,
+)
 
 
 async def _measure(
@@ -39,7 +45,7 @@ async def _measure(
     pcm = b"".join(struct.pack("<h", sample) for sample in samples)
     chunk_bytes = max(1, round(sample_rate * chunk_ms / 1000)) * channels * 2
     states: dict[str, dict[str, float]] = {}
-    websocket = client._audio_clip_websocket
+    websocket = client._websocket
     dispatch = websocket._dispatch_event
 
     def observe(header, body):
@@ -58,17 +64,19 @@ async def _measure(
     fetched = None
     try:
         stream = await client.stream_audio_clip(
-            app_id="sonosify.latency-benchmark",
-            name="PCM latency test",
-            volume=volume,
-            priority=ClipPriority.HIGH,
-            clip_type=ClipType.CUSTOM,
+            options=AudioClipOptions(
+                app_id="sonosify.latency-benchmark",
+                name="PCM latency test",
+                volume=volume,
+                priority=ClipPriority.HIGH,
+                clip_type=ClipType.CUSTOM,
+            ),
             prebuffer_bytes=round(prebuffer_ms * sample_rate * channels * 2 / 1000),
         )
         ready = perf_counter()
 
         async def record_fetch() -> float:
-            await stream.wait_until_fetched(timeout=10)
+            await stream.wait_until_fetched(timeout_seconds=10)
             return perf_counter()
 
         fetched = asyncio.create_task(record_fetch())
@@ -89,7 +97,7 @@ async def _measure(
             write_times.append((perf_counter() - before) * 1000)
         await stream.end()
         fetched_at = await fetched
-        result = await stream.wait_until_finished(timeout=duration + 10)
+        result = await stream.wait_until_finished(timeout_seconds=duration + 10)
         active = states.get(stream.id, {}).get("ACTIVE")
         assert first_pcm is not None
         return {

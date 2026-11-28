@@ -7,7 +7,7 @@ from .models import SonosEvent
 
 type EventHandler[E: SonosEvent] = Callable[[E], Awaitable[None] | None]
 
-_logger = logging.getLogger("sonosify.events")
+logger = logging.getLogger("sonosify.events")
 
 
 class EventRouter:
@@ -47,7 +47,7 @@ class EventRouter:
                 # A listener is meant to run for days: one broken handler must
                 # not end the dispatch loop, and the remaining handlers still
                 # need this event. Cancellation is a BaseException and passes.
-                _logger.exception(
+                logger.exception(
                     "event handler %s failed for %s event",
                     getattr(handler, "__qualname__", handler),
                     event.service,

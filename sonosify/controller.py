@@ -6,8 +6,8 @@ from typing import Self
 
 import httpx2
 
-from .client import DEFAULT_TIMEOUT, SonosClient
-from .discovery import _DEFAULT_DISCOVERY_TIMEOUT, discover
+from .client import DEFAULT_TIMEOUT_SECONDS, SonosClient
+from .discovery import _DEFAULT_DISCOVERY_TIMEOUT_SECONDS, discover
 from .events import DEFAULT_SERVICES, EventService, EventSubscription
 from .models import Speaker
 from .topology import SonosSystem
@@ -17,12 +17,12 @@ class SonosController:
     def __init__(
         self,
         *,
-        timeout: float = DEFAULT_TIMEOUT,
-        discovery_timeout: float = _DEFAULT_DISCOVERY_TIMEOUT,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        discovery_timeout_seconds: float = _DEFAULT_DISCOVERY_TIMEOUT_SECONDS,
         include_invisible: bool = False,
     ) -> None:
-        self._timeout = timeout
-        self._discovery_timeout = discovery_timeout
+        self._timeout_seconds = timeout_seconds
+        self._discovery_timeout_seconds = discovery_timeout_seconds
         self._include_invisible = include_invisible
         self._system: SonosSystem | None = None
         self._lock = asyncio.Lock()
@@ -37,7 +37,7 @@ class SonosController:
         async with self._lifecycle_lock, self._lock:
             if self._http is not None:
                 raise RuntimeError("controller context is already open")
-            self._http = httpx2.AsyncClient(timeout=self._timeout)
+            self._http = httpx2.AsyncClient(timeout=self._timeout_seconds)
         return self
 
     async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
@@ -64,12 +64,12 @@ class SonosController:
                     cleanup.push_async_callback(_cancel_task, discovery)
 
     @property
-    def timeout(self) -> float:
-        return self._timeout
+    def timeout_seconds(self) -> float:
+        return self._timeout_seconds
 
     @property
-    def discovery_timeout(self) -> float:
-        return self._discovery_timeout
+    def discovery_timeout_seconds(self) -> float:
+        return self._discovery_timeout_seconds
 
     @property
     def include_invisible(self) -> bool:
@@ -117,10 +117,12 @@ class SonosController:
                 self._retired_clients.add(previous)
             if client is None or client.is_closed:
                 client = SonosClient.from_speaker(
-                    target, timeout=self._timeout, http_client=http
-                )
-                client._transport_resolver = functools.partial(
-                    self._transport_for, target, http
+                    target,
+                    timeout_seconds=self._timeout_seconds,
+                    http_client=http,
+                    resolve_transport=functools.partial(
+                        self._transport_for, target, http
+                    ),
                 )
                 self._clients[key] = client
         if previous is not None:
@@ -156,9 +158,10 @@ class SonosController:
         callback_port: int = 0,
         timeout_seconds: int = 300,
     ) -> AsyncGenerator[EventSubscription]:
+        http = self._require_open()
         client = await self.speaker(room, ip=ip)
         async with self._lock:
-            self._require_session(client._http)
+            self._require_session(http)
             watcher = client.watch(
                 services=services,
                 callback_host=callback_host,
@@ -221,8 +224,8 @@ class SonosController:
 
     async def _discover(self, http: httpx2.AsyncClient) -> SonosSystem:
         system = await discover(
-            timeout=self._timeout,
-            discovery_timeout=self._discovery_timeout,
+            timeout_seconds=self._timeout_seconds,
+            discovery_timeout_seconds=self._discovery_timeout_seconds,
             include_invisible=self._include_invisible,
         )
         async with self._lock:

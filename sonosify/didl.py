@@ -1,8 +1,8 @@
 from html import escape
 from xml.etree import ElementTree
 
-from ._parsing import _element_text, _find_element, _local_name
 from .models import Favorite, Track
+from .parsing import _element_text, _find_element, _local_name
 
 _DIDL_NS = "urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"
 _DC_NS = "http://purl.org/dc/elements/1.1/"

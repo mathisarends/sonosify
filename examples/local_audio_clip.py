@@ -10,7 +10,7 @@ import asyncio
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from sonosify import ClipPriority, ClipType, SonosClient
+from sonosify import AudioClipOptions, ClipPriority, ClipType, SonosClient
 
 
 class _Settings(BaseSettings):
@@ -28,11 +28,13 @@ async def main(volume: int | None) -> None:
     )
     async with SonosClient(settings.sonos_ip_address) as speaker:
         clip = await speaker.play_audio_clip(
-            app_id="io.github.mathisarends.sonosify",
-            name="sonosify chime example",
-            volume=volume,
-            priority=ClipPriority.HIGH,
-            clip_type=ClipType.CHIME,
+            options=AudioClipOptions(
+                app_id="io.github.mathisarends.sonosify",
+                name="sonosify chime example",
+                volume=volume,
+                priority=ClipPriority.HIGH,
+                clip_type=ClipType.CHIME,
+            ),
         )
     print(f"chime scheduled: {clip.id}")
 

@@ -124,8 +124,8 @@ Household-wide entry point. Import from `sonosify`.
 ```python
 SonosController(
     *,
-    timeout: float = 15.0,            # per-request HTTP timeout
-    discovery_timeout: float = 2.0,   # SSDP listen window
+    timeout_seconds: float = 15.0,            # per-request HTTP timeout
+    discovery_timeout_seconds: float = 2.0,   # SSDP listen window
     include_invisible: bool = False,  # include satellites/bonded players
 )
 ```
@@ -142,7 +142,7 @@ SonosController(
 | `await stop(room=None, *, ip=None)` | `None` | Stops through a managed client |
 | `await set_volume(volume, room=None, *, ip=None)` | `None` | Sets the individual speaker volume (`coordinator=False`) |
 
-Read-only properties: `timeout`, `discovery_timeout`, `include_invisible`, and
+Read-only properties: `timeout_seconds`, `discovery_timeout_seconds`, `include_invisible`, and
 `system` (the cached `SonosSystem`, or `None` before the first discovery).
 
 All controller operations require an open `async with SonosController()`
@@ -183,7 +183,9 @@ The module-level `discover()` function is exported too, if you want a
 ```python
 from sonosify import discover
 
-system = await discover(timeout=15.0, discovery_timeout=2.0, include_invisible=False)
+system = await discover(
+    timeout_seconds=15.0, discovery_timeout_seconds=2.0, include_invisible=False
+)
 ```
 
 ### `SonosSystem`
@@ -210,11 +212,11 @@ SonosClient(
     *,
     port: int = 1400,
     uid: str = "",                              # RINCON uid; auto-fetched when needed
-    timeout: float = 15.0,
+    timeout_seconds: float = 15.0,
     http_client: httpx2.AsyncClient | None = None,  # inject to share a connection pool
 )
 
-SonosClient.from_speaker(speaker, *, timeout=15.0, http_client=None)  # classmethod
+SonosClient.from_speaker(speaker, *, timeout_seconds=15.0, http_client=None)  # classmethod
 ```
 
 Properties: `ip`, `port`, `uid`, `base_url`. Use it as an async context manager,
@@ -334,7 +336,7 @@ async with SonosController() as sonos:
         pcm_chunks,
         sample_rate=24_000,
         channels=1,
-        app_id="my.voice-agent",
+        options=AudioClipOptions(app_id="my.voice-agent"),
     )
 ```
 
@@ -344,7 +346,7 @@ uses unsigned samples). Arbitrary chunk boundaries are accepted, but the
 complete stream must contain whole frames and at least one frame.
 `prebuffer_seconds=0` starts the player with the header before waiting for the
 first chunk. Positive values buffer that duration of PCM, excluding the header.
-The `timeout` (60 seconds by default, `None` for no deadline) covers preparation,
+`timeout_seconds` (60 by default, `None` for no deadline) covers preparation,
 production, and playback. Errors, cancellation, or timeout abort the clip and
 release its stream. Cancellation of the lower-level wait methods alone still
 leaves playback running.
@@ -358,7 +360,7 @@ converts 24 kHz mono to 48 kHz stereo, matching the measured startup comparison;
 ```python
 import asyncio
 
-from sonosify import ClipPriority, ClipType, SonosController
+from sonosify import AudioClipOptions, ClipPriority, ClipType, SonosController
 
 
 async def main():
@@ -366,11 +368,13 @@ async def main():
         kitchen = await sonos.speaker("Kitchen")
         clip = await kitchen.play_audio_clip(
             "http://192.168.1.50:8000/tts/response.mp3",
-            app_id="com.example.voice-agent",
-            name="Agent Voice",
-            volume=30,
-            priority=ClipPriority.HIGH,
-            clip_type=ClipType.VOICE_ASSISTANT,
+            options=AudioClipOptions(
+                app_id="com.example.voice-agent",
+                name="Agent Voice",
+                volume=30,
+                priority=ClipPriority.HIGH,
+                clip_type=ClipType.VOICE_ASSISTANT,
+            ),
         )
         print(clip.id)
 
@@ -381,18 +385,28 @@ asyncio.run(main())
 | Method | Returns | Description |
 | --- | --- | --- |
 | `await prepare_audio()` | `None` | Prepares identity, Control API subscription, and clip server without playing sound |
-| `await play_pcm(chunks, *, sample_rate, channels=1, sample_width=2, prebuffer_seconds=0, timeout=60, app_id, ...)` | `AudioClip` | Streams PCM to completion with automatic header, abort, and resource cleanup; accepts the same clip options as `stream_audio_clip()` |
-| `await play_audio_clip(stream_url=None, *, app_id, name="sonosify", volume=None, priority=ClipPriority.LOW, clip_type=None, http_authorization=None, led_behavior=ClipLEDBehavior.NONE)` | `AudioClip` | Schedules a clip. Omitting `stream_url` plays the built-in chime |
-| `await play_audio_clip_data(audio, *, content_type="audio/wav", local_host=None, app_id, name="sonosify", volume=None, priority=ClipPriority.LOW, clip_type=None, led_behavior=ClipLEDBehavior.NONE)` | `HostedAudioClip` | Hosts complete WAV or MP3 data temporarily and schedules it as a clip |
-| `await stream_audio_clip(*, content_type="audio/wav", prebuffer_bytes=0, local_host=None, app_id, name="sonosify", volume=None, priority=ClipPriority.LOW, clip_type=None, led_behavior=ClipLEDBehavior.NONE)` | `AudioClipStream` | Creates a push-based clip whose body can be written incrementally |
+| `await play_pcm(chunks, *, options, sample_rate, channels=1, sample_width=2, prebuffer_seconds=0, timeout_seconds=60, local_host=None)` | `AudioClip` | Streams PCM to completion with automatic header, abort, and resource cleanup |
+| `await play_audio_clip(stream_url=None, *, options, http_authorization=None)` | `AudioClip` | Schedules a clip. Omitting `stream_url` plays the built-in chime |
+| `await play_audio_clip_data(audio, *, options, content_type=ClipContentType.WAV, local_host=None)` | `HostedAudioClip` | Hosts complete WAV or MP3 data temporarily and schedules it as a clip |
+| `await stream_audio_clip(*, options, content_type=ClipContentType.WAV, prebuffer_bytes=0, local_host=None)` | `AudioClipStream` | Creates a push-based clip whose body can be written incrementally |
 | `await cancel_audio_clip(clip_id)` | `None` | Cancels a scheduled or active clip |
 
-Arguments are validated before the request: `name` 1–64 characters, `app_id`
-1–127 characters, `volume` 0–100, `stream_url` an absolute HTTP(S) URL,
-`http_authorization` at most 512 bytes.
+Every way of playing a clip takes the same `AudioClipOptions`, an immutable model
+you can build once and share between calls:
 
-Enums: `ClipPriority` (`LOW`, `HIGH`), `ClipType` (`CHIME`, `CUSTOM`,
-`VOICE_ASSISTANT`), `ClipLEDBehavior` (`NONE`, `WHITE_LED_QUICK_BREATHING`).
+| Option | Default | Constraint |
+| --- | --- | --- |
+| `app_id` | required | 1–127 characters |
+| `name` | `"sonosify"` | 1–64 characters |
+| `volume` | `None` (the player's volume) | 0–100 |
+| `priority` | `ClipPriority.LOW` | `LOW`, `HIGH` |
+| `clip_type` | `None` | `ClipType`: `CHIME`, `CUSTOM`, `VOICE_ASSISTANT` |
+| `led_behavior` | `ClipLEDBehavior.NONE` | `NONE`, `WHITE_LED_QUICK_BREATHING` |
+
+Options are validated when the model is created and raise a Pydantic
+`ValidationError`, which is a `ValueError`. `stream_url` must be an absolute
+HTTP(S) URL and `http_authorization` at most 512 bytes; both are checked before
+the request. `ClipContentType` names the hosted formats, `WAV` and `MPEG`.
 
 The player must expose the `AUDIO_CLIP` capability, and it must be able to fetch
 the supplied HTTP(S) URL itself. A client keeps its local command WebSocket open
@@ -407,15 +421,17 @@ the terminal playback status reported by Sonos:
 ```python
 handle = await kitchen.play_audio_clip_data(
     response.audio,
-    content_type="audio/wav",
-    app_id="com.example.voice-agent",
-    name="Agent Voice",
-    priority=ClipPriority.HIGH,
-    clip_type=ClipType.VOICE_ASSISTANT,
+    content_type=ClipContentType.WAV,
+    options=AudioClipOptions(
+        app_id="com.example.voice-agent",
+        name="Agent Voice",
+        priority=ClipPriority.HIGH,
+        clip_type=ClipType.VOICE_ASSISTANT,
+    ),
 )
 
-await handle.wait_until_fetched(timeout=10)
-clip = await handle.wait_until_finished(timeout=60)
+await handle.wait_until_fetched(timeout_seconds=10)
+clip = await handle.wait_until_finished(timeout_seconds=60)
 print(clip.status)  # DONE, INTERRUPTED, DISMISSED, or ERROR
 ```
 
@@ -428,20 +444,22 @@ deferred until `prebuffer_bytes` have arrived, which gives the producer a buffer
 against network jitter without waiting for the complete response:
 
 ```python
-from sonosify import streaming_wav_header
+from sonosify import AudioClipOptions, streaming_wav_header
 
 stream = await kitchen.stream_audio_clip(
-    app_id="com.example.voice-agent",
-    name="Agent Voice",
-    priority=ClipPriority.HIGH,
-    clip_type=ClipType.VOICE_ASSISTANT,
+    options=AudioClipOptions(
+        app_id="com.example.voice-agent",
+        name="Agent Voice",
+        priority=ClipPriority.HIGH,
+        clip_type=ClipType.VOICE_ASSISTANT,
+    ),
     prebuffer_bytes=int(1.5 * sample_rate * channels * 2),
 )
 await stream.write(streaming_wav_header(sample_rate, channels))
 async for pcm_chunk in tts_response:
     await stream.write(pcm_chunk)
 await stream.end()
-clip = await stream.wait_until_finished(timeout=60)
+clip = await stream.wait_until_finished(timeout_seconds=60)
 ```
 
 `write()` applies bounded backpressure. `end()` lets buffered playback finish;
@@ -558,8 +576,8 @@ async for event in watcher:
 | `@subscription.on(*event_types)` | Registers a handler; no arguments means every event |
 | `await run()` | Starts if needed, then dispatches every incoming event to the handlers, indefinitely |
 | `async for event in subscription` | Yields events as they arrive, indefinitely |
-| `await next_event(timeout=None)` | Single event, optionally bounded by a timeout (raises `TimeoutError`) |
-| `events(*, timeout=None)` | Async iterator form of `next_event()` |
+| `await next_event(*, timeout_seconds=None)` | Single event, optionally bounded by a timeout (raises `TimeoutError`) |
+| `events(*, timeout_seconds=None)` | Async iterator form of `next_event()` |
 | `await start()` / `await close()` | Manual lifecycle, if you are not using `async with` |
 | `services` / `subscribed_services` | The services you asked for, and the ones the player actually accepted |
 | `connected` / `failing_services` | Whether every subscription is currently being renewed, and which ones are not |
@@ -645,11 +663,8 @@ field holds the `Master` channel and the other channels stay in `values` under
 ### Data models
 
 Data models and shared playback enums live in `sonosify.models` and are also
-importable from `sonosify`. Existing imports of `TransportInfo` and
-`PositionInfo` from `sonosify.client`, and `TransportState` and `PlayMode` from
-`sonosify.events`, remain supported. `RepeatMode` names the `off`, `one`, and
-`all` options accepted by `set_repeat()`. All data models are frozen Pydantic
-models.
+importable from `sonosify`. `RepeatMode` names the `off`, `one`, and `all`
+options accepted by `set_repeat()`. All data models are frozen Pydantic models.
 
 | Model | Fields |
 | --- | --- |
@@ -675,7 +690,7 @@ dictionary with a stable machine-readable `code`.
 | `NetworkError` | A speaker was unreachable or the HTTP request failed | |
 | `UPnPError` | The speaker rejected a SOAP action | `code`, `description` |
 | `SubscriptionError` | The speaker accepted none of the requested event subscriptions | `services` |
-| `LocalAPIError` | The local WebSocket API returned an error (importable from `sonosify.errors`) | `response` |
+| `LocalAPIError` | The local WebSocket API returned an error | `response` |
 | `UnsupportedFeatureError` | The player does not support the requested feature | |
 
 ## Examples
@@ -701,6 +716,10 @@ uv run python examples/group.py leave Kitchen
 uv run python examples/playback_modes.py Kitchen shuffle on
 uv run python examples/playback_modes.py Kitchen sleep 0:30:00
 ```
+
+## Changelog
+
+Notable and breaking changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Contributing
 

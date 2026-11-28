@@ -1,0 +1,158 @@
+version: 2
+
+project:
+  source_roots: [.]
+  root_packages: [sonosify]
+  test_roots: [tests]
+  exclude:
+    - path: examples/**
+      reason: Stand-alone scripts, each written like code of another project.
+
+architecture:
+  layers:
+    # Protocol vocabulary, value objects and errors; no I/O against a player.
+    core:
+      modules:
+        - sonosify.errors
+        - sonosify.models
+        - sonosify.network
+        - sonosify.parsing
+        - sonosify.playback
+        - sonosify.protocol
+      third_party:
+        default: deny
+        allow: [pydantic]
+    didl:
+      modules: [sonosify.didl]
+      may_depend_on: [core]
+      third_party:
+        default: deny
+    soap:
+      modules: [sonosify.soap]
+      may_depend_on: [core]
+      third_party:
+        default: deny
+        allow: [httpx2]
+    clip:
+      modules: [sonosify.clip]
+      may_depend_on: [core]
+      third_party:
+        default: deny
+        allow: [pydantic, websockets]
+    events:
+      modules: [sonosify.events]
+      may_depend_on: [core, didl]
+      third_party:
+        default: deny
+        allow: [httpx2, pydantic]
+    # One player.
+    client:
+      modules: [sonosify.client]
+      may_depend_on: [core, didl, soap, clip, events]
+      third_party:
+        default: deny
+        allow: [httpx2]
+    # Many players: finding them, their rooms and groups.
+    household:
+      modules:
+        - sonosify.controller
+        - sonosify.discovery
+        - sonosify.topology
+        - sonosify.ssdp
+        - sonosify.zone_groups
+      may_depend_on: [core, events, client]
+      third_party:
+        default: deny
+        allow: [httpx2, pydantic]
+    facade:
+      modules: [sonosify]
+      may_depend_on: [core, clip, events, client, household]
+      third_party:
+        default: deny
+
+style:
+  str_enum_values: explicit
+  future_annotations: when-needed
+  forbidden_class_affixes: [Base, Api]
+  # Symbols carry the `_`; a module is named after what it holds.
+  private_modules: forbid
+  # Agents.md forbids __all__, so `from .x import Y as Y` marks a re-export.
+  reexports: alias
+  imports:
+    style: relative
+    max_relative_level: 2
+  # Module constants stay below the imports, where PEP 8 puts them.
+  ordering:
+    constants_exempt: true
+
+tests:
+  layout: mirror
+  mirror_exclude:
+    # Tests of the scripts in examples/, which are not part of the package.
+    - tests/examples/**
+
+rules:
+  architecture/layer-boundary: error
+  architecture/forbidden-third-party-import: error
+  architecture/import-cycle: error
+  architecture/uncovered-source: error
+  architecture/shared-imports-feature: error
+
+  imports/forbidden-import-style: error
+  imports/prefer-package-import: warning
+
+  layout/forbidden-private-module: error
+  layout/definition-order: error
+  layout/misplaced-module-logger: warning
+
+  visibility/internal-public-member: warning
+  visibility/internal-public-module-symbol: warning
+  visibility/misplaced-dunder-all: error
+  visibility/internal-public-attribute: warning
+  # Agents.md requires `_` on every symbol outside the supported API, including
+  # helpers shared between modules, which is what this rule reports.
+  visibility/foreign-private-access: off
+  visibility/excess-private-definitions: warning
+  visibility/reexport-convention: warning
+  visibility/test-only-public-function: warning
+  visibility/test-only-public-attribute: warning
+  visibility/deep-package-reexport: warning
+  visibility/foreign-package-reexport: warning
+
+  modeling/forbidden-class-affix: error
+  modeling/prefer-str-enum-discriminator: warning
+  modeling/str-enum-value-convention: warning
+  modeling/dataclass-field-mutation: warning
+  modeling/implicit-duration-unit: warning
+  modeling/mutable-field-in-frozen-dataclass: warning
+  modeling/prefer-error-name: error
+
+  typing/forbidden-future-annotations: error
+  typing/redundant-future-annotations: warning
+  typing/implicit-optional-default: warning
+  typing/deprecated-async-contextmanager-return: warning
+
+  complexity/excess-attribute-depth: warning
+  complexity/inline-call-argument: warning
+  complexity/excess-positional-parameters: warning
+  complexity/duplicate-function: warning
+  complexity/duplicate-parameter-group: warning
+
+  idioms/bundled-instance-assignment: error
+  idioms/missing-broad-except-reason: warning
+  idioms/duplicate-narrowing-assert: warning
+
+  tests/misplaced-test: error
+  tests/private-access: error
+  tests/string-patch-target: error
+  tests/excess-patches: { severity: error, max: 5 }
+  tests/missing-outcome-check: warning
+  tests/vacuous-assertion: warning
+  tests/unbounded-wait: warning
+  tests/missing-await-assertion: warning
+  tests/missing-skip-reason: warning
+  tests/duplicate-test-double: warning
+  tests/missing-mock-spec: warning
+  tests/duplicate-fixture-name: warning
+
+  meta/missing-tool-suppression-reason: warning

@@ -1,6 +1,6 @@
 from html import escape
 
-from sonosify.events import (
+from sonosify import (
     AVTransportEvent,
     DevicePropertiesEvent,
     EventService,
@@ -9,9 +9,8 @@ from sonosify.events import (
     TransportState,
     UnknownSonosEvent,
     VirtualLineInEvent,
-    parse_notify_event,
 )
-from sonosify.events.parsing import parse_last_change
+from sonosify.events import parse_notify_event
 
 
 def _propertyset(*properties: str) -> str:
@@ -30,7 +29,7 @@ def _last_change(
     return f"<LastChange>{escape(raw)}</LastChange>"
 
 
-def test_parse_last_change_transport_state_and_metadata() -> None:
+def test_last_change_contributes_its_variables_to_the_raw_values() -> None:
     didl = (
         '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" '
         'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" '
@@ -38,37 +37,25 @@ def test_parse_last_change_transport_state_and_metadata() -> None:
         "<item><dc:title>Song</dc:title><dc:creator>Artist</dc:creator></item>"
         "</DIDL-Lite>"
     )
-    raw = (
-        '<Event xmlns="urn:schemas-upnp-org:metadata-1-0/AVT/">'
-        '<InstanceID val="0">'
+    last_change = _last_change(
         '<TransportState val="PLAYING"/>'
         '<CurrentTrack val="2"/>'
         f'<CurrentTrackMetaData val="{escape(didl, quote=True)}"/>'
-        "</InstanceID>"
-        "</Event>"
     )
 
-    values = parse_last_change(raw)
+    event = parse_notify_event(_propertyset(last_change), service="AVTransport")
 
-    assert values["TransportState"] == "PLAYING"
-    assert values["CurrentTrack"] == "2"
-    assert "Song" in values["CurrentTrackMetaData"]
-
-
-def test_parse_last_change_returns_empty_for_empty_input() -> None:
-    assert parse_last_change("") == {}
+    assert event.values == {
+        "TransportState": "PLAYING",
+        "CurrentTrack": "2",
+        "CurrentTrackMetaData": didl,
+    }
 
 
-def test_parse_last_change_ignores_event_and_instance_id_tags() -> None:
-    raw = (
-        '<Event xmlns="urn:schemas-upnp-org:metadata-1-0/AVT/">'
-        '<InstanceID val="0"><Volume val="17"/></InstanceID>'
-        "</Event>"
-    )
+def test_empty_last_change_yields_no_values() -> None:
+    body = _propertyset("<LastChange></LastChange>")
 
-    values = parse_last_change(raw)
-
-    assert values == {"Volume": "17"}
+    assert parse_notify_event(body, service="AVTransport").values == {}
 
 
 def test_parse_notify_event_returns_typed_av_transport_event() -> None:

@@ -13,7 +13,7 @@ import asyncio
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from sonosify import ClipPriority, SonosClient
+from sonosify import AudioClipOptions, ClipPriority, SonosClient
 
 _DEMO_STREAM_URL = "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3"
 
@@ -34,10 +34,12 @@ async def _main(stream_url: str, volume: int | None) -> None:
     async with SonosClient(settings.sonos_ip_address) as speaker:
         clip = await speaker.play_audio_clip(
             stream_url,
-            app_id="io.github.mathisarends.sonosify",
-            name="sonosify interrupt example",
-            volume=volume,
-            priority=ClipPriority.HIGH,
+            options=AudioClipOptions(
+                app_id="io.github.mathisarends.sonosify",
+                name="sonosify interrupt example",
+                volume=volume,
+                priority=ClipPriority.HIGH,
+            ),
         )
         print(f"clip scheduled: {clip.id}")
         await asyncio.to_thread(input, "press Return to start the next turn: ")
