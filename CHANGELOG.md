@@ -73,5 +73,8 @@ API, and every break is listed here with its migration.
 - Clip playback moved from `SonosClient` into `sonosify.clip.player`, SSDP search and
   topology parsing out of `sonosify.discovery`, and event services out of the event
   models. Both copies of the local address lookup are one helper.
+- No module name starts with an underscore. `sonosify._parsing`, `_playback`, and
+  `_protocol` are now `parsing`, `playback`, and `protocol`; everything in them is
+  still private.
 - Closing a client stops its clip server before its WebSocket.
 - The tests run as native coroutines with `pytest-asyncio`.

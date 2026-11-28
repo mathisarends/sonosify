@@ -8,16 +8,16 @@ from xml.etree import ElementTree
 
 import httpx2
 
-from .._network import _local_ip_for
-from .._parsing import _int_or_none, _parse_headers
 from ..errors import SubscriptionError
+from ..network import _local_ip_for
+from ..parsing import _int_or_none, _parse_headers
 from .models import SonosEvent, SubscriptionLost, SubscriptionRestored
 from .parsing import parse_notify_event
 from .registry import event_path
 from .router import EventHandler, EventRouter
 from .services import DEFAULT_SERVICES, EventService, require_service
 
-_logger = logging.getLogger("sonosify.events")
+logger = logging.getLogger("sonosify.events")
 
 _MIN_RENEW_INTERVAL_SECONDS = 15.0
 _RETRY_INTERVAL_SECONDS = 5.0
@@ -194,9 +194,9 @@ class EventSubscription:
         try:
             await self._serve_notify(reader, writer)
         except (OSError, EOFError, asyncio.IncompleteReadError) as error:
-            _logger.debug("callback connection from %s failed: %r", self._ip, error)
+            logger.debug("callback connection from %s failed: %r", self._ip, error)
         except asyncio.LimitOverrunError as error:
-            _logger.warning("oversized callback request headers: %r", error)
+            logger.warning("oversized callback request headers: %r", error)
         finally:
             writer.close()
             with contextlib.suppress(OSError, asyncio.IncompleteReadError):
@@ -228,7 +228,7 @@ class EventSubscription:
                     )
                 )
             except (ElementTree.ParseError, ValueError) as error:
-                _logger.warning("unusable NOTIFY on %s: %r", path, error)
+                logger.warning("unusable NOTIFY on %s: %r", path, error)
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
         await writer.drain()
 
@@ -268,7 +268,7 @@ class EventSubscription:
         previous, self._failures = self._failures, failures
         if failures and set(failures) != set(previous):
             error = next(iter(failures.values()))
-            _logger.warning(
+            logger.warning(
                 "%s stopped renewing %s: %r",
                 self._ip,
                 ", ".join(failures),
@@ -278,7 +278,7 @@ class EventSubscription:
                 SubscriptionLost(affected_services=tuple(failures), error=f"{error!r}")
             )
         elif previous and not failures:
-            _logger.info("%s renewed %s again", self._ip, ", ".join(previous))
+            logger.info("%s renewed %s again", self._ip, ", ".join(previous))
             self._events.put_nowait(
                 SubscriptionRestored(affected_services=tuple(previous))
             )

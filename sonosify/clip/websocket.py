@@ -10,8 +10,8 @@ from websockets.exceptions import WebSocketException
 from websockets.protocol import State
 from websockets.typing import Subprotocol
 
-from .._protocol import _ControlNamespace
 from ..errors import LocalAPIError, NetworkError
+from ..protocol import _ControlNamespace
 from .models import AudioClip, ClipStatus
 
 # The LAN handshake requires this header but doesn't authenticate its value.

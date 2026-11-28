@@ -5,8 +5,8 @@ from xml.etree import ElementTree
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from ._parsing import _local_name
 from .models import Group, Speaker
+from .parsing import _local_name
 
 
 class _Household(NamedTuple):

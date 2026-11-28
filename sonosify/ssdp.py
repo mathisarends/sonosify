@@ -2,7 +2,7 @@ import select
 import socket
 import time
 
-from ._parsing import _parse_headers
+from .parsing import _parse_headers
 
 _SSDP_ADDRESS = ("239.255.255.250", 1900)
 _SONOS_ST = "urn:schemas-upnp-org:device:ZonePlayer:1"

@@ -1,6 +1,6 @@
 from xml.etree import ElementTree
 
-from sonosify._parsing import (
+from sonosify.parsing import (
     _find_element,  # smelt: ignore[TST002] -- shared parsing primitive
     _int_or_none,  # smelt: ignore[TST002] -- shared parsing primitive
     _local_name,  # smelt: ignore[TST002] -- shared parsing primitive

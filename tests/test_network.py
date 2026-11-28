@@ -1,6 +1,6 @@
 import ipaddress
 
-from sonosify._network import (
+from sonosify.network import (
     _local_ip_for,  # smelt: ignore[TST002] -- shared networking primitive
 )
 

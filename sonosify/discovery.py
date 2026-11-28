@@ -6,13 +6,13 @@ from xml.etree import ElementTree
 
 import httpx2
 
-from ._parsing import _element_text, _find_element
-from ._ssdp import _find_player_locations
-from ._zone_groups import _Household, _parse_household
 from .client import DEFAULT_TIMEOUT_SECONDS, SonosClient
 from .errors import DiscoveryError
 from .models import Group, Speaker
+from .parsing import _element_text, _find_element
+from .ssdp import _find_player_locations
 from .topology import SonosSystem
+from .zone_groups import _Household, _parse_household
 
 _DEFAULT_DISCOVERY_TIMEOUT_SECONDS = 2.0
 _UUID_PREFIX = "uuid:"

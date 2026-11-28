@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .media import _HostedAudio, _StreamedAudio
 from .models import ClipContentType
 
-_logger = logging.getLogger(__name__)
+logger = logging.getLogger(__name__)
 
 _FILE_EXTENSIONS = {ClipContentType.MPEG: ".mp3", ClipContentType.WAV: ".wav"}
 
@@ -83,9 +83,7 @@ class AudioClipServer:
                     self.send_error(409, "audio stream already requested")
 
             def log_message(self, format: str, *args: object) -> None:
-                _logger.debug(
-                    "Sonos HTTP %s - %s", self.address_string(), format % args
-                )
+                logger.debug("Sonos HTTP %s - %s", self.address_string(), format % args)
 
             def _token(self) -> str:
                 return self.path.lstrip("/")

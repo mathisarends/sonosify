@@ -5,6 +5,9 @@
   public and private APIs through naming alone. Do not re-export endpoint URLs,
   environment-variable names, cache-path helpers, or similar implementation
   details unless callers genuinely need them as part of the supported API.
+- Name modules and packages without a leading underscore; the symbols inside
+  carry the privacy.
+- The module logger is always named `logger`, without the prefix.
 - Do not add comments or docstrings that merely repeat a class name, function
   name, parameter list, return type, or immediately visible control flow in
   prose. Document rationale, constraints, security implications, protocol

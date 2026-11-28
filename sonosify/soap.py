@@ -5,10 +5,10 @@ from xml.etree import ElementTree
 
 import httpx2
 
-from ._parsing import _find_element, _local_name
 from .errors import NetworkError, UPnPError
+from .parsing import _find_element, _local_name
 
-_logger = logging.getLogger(__name__)
+logger = logging.getLogger(__name__)
 
 _SOAP_ENV_NS = "http://schemas.xmlsoap.org/soap/envelope/"
 
@@ -21,7 +21,7 @@ async def soap_call(
     args: Mapping[str, object] | None = None,
 ) -> dict[str, str]:
     envelope = _build_envelope(service_urn, action, args)
-    _logger.debug("-> POST %s %s#%s\n%s", endpoint_url, service_urn, action, envelope)
+    logger.debug("-> POST %s %s#%s\n%s", endpoint_url, service_urn, action, envelope)
     try:
         response = await client.post(
             endpoint_url,
@@ -35,7 +35,7 @@ async def soap_call(
         raise NetworkError(f"request to {endpoint_url} timed out") from exc
     except httpx2.RequestError as exc:
         raise NetworkError(f"request to {endpoint_url} failed: {exc}") from exc
-    _logger.debug(
+    logger.debug(
         "<- %s %s#%s\n%s", response.status_code, service_urn, action, response.text
     )
     if response.status_code == httpx2.codes.OK:

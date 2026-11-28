@@ -15,10 +15,10 @@ architecture:
       modules:
         - sonosify.errors
         - sonosify.models
-        - sonosify._network
-        - sonosify._parsing
-        - sonosify._playback
-        - sonosify._protocol
+        - sonosify.network
+        - sonosify.parsing
+        - sonosify.playback
+        - sonosify.protocol
       third_party:
         default: deny
         allow: [pydantic]
@@ -58,8 +58,8 @@ architecture:
         - sonosify.controller
         - sonosify.discovery
         - sonosify.topology
-        - sonosify._ssdp
-        - sonosify._zone_groups
+        - sonosify.ssdp
+        - sonosify.zone_groups
       may_depend_on: [core, events, client]
       third_party:
         default: deny
@@ -74,6 +74,8 @@ style:
   str_enum_values: explicit
   future_annotations: when-needed
   forbidden_class_affixes: [Base, Api]
+  # Symbols carry the `_`; a module is named after what it holds.
+  private_modules: forbid
   # Agents.md forbids __all__, so `from .x import Y as Y` marks a re-export.
   reexports: alias
   imports:
@@ -99,6 +101,7 @@ rules:
   imports/forbidden-import-style: error
   imports/prefer-package-import: warning
 
+  layout/forbidden-private-module: error
   layout/definition-order: error
   layout/misplaced-module-logger: warning
 

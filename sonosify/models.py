@@ -2,7 +2,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ._parsing import _int_or_none
+from .parsing import _int_or_none
 
 
 class TransportState(StrEnum):

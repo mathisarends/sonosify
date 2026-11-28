@@ -8,9 +8,6 @@ from xml.etree import ElementTree
 
 import httpx2
 
-from ._parsing import _local_name
-from ._playback import _play_mode, _repeat_from_play_mode
-from ._protocol import _ControlNamespace, _duck_options, _UPnPService
 from .clip import (
     AudioClip,
     AudioClipOptions,
@@ -41,6 +38,9 @@ from .models import (
     Track,
     TransportInfo,
 )
+from .parsing import _local_name
+from .playback import _play_mode, _repeat_from_play_mode
+from .protocol import _ControlNamespace, _duck_options, _UPnPService
 from .soap import soap_call
 
 DEFAULT_TIMEOUT_SECONDS = 15.0

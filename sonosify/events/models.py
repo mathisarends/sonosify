@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..didl import parse_track_metadata
 from ..models import Track
-from ._fields import (
+from .fields import (
     _CSV,
     _Flag,
     _Number,

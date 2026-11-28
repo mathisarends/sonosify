@@ -1,6 +1,6 @@
 from xml.etree import ElementTree
 
-from .._parsing import _local_name
+from ..parsing import _local_name
 from .models import RawEventValues, SonosEvent
 from .registry import event_type
 from .services import normalize_service

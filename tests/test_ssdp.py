@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 
 import pytest
 
-from sonosify._ssdp import (
+from sonosify.ssdp import (
     _find_player_locations,  # smelt: ignore[TST002] -- the socket boundary below discover()
 )
 

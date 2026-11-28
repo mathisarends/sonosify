@@ -42,7 +42,7 @@ private names; where a test is about an internal boundary, keep the exception on
 the imported name and give it a reason:
 
 ```python
-from sonosify._parsing import (
+from sonosify.parsing import (
     _local_name,  # smelt: ignore[TST002] -- shared parsing primitive
 )
 ```
@@ -100,15 +100,15 @@ uv run pytest
 
 - `sonosify/client.py` — speaker commands and client lifecycle
 - `sonosify/controller.py` — managed clients of one household
-- `sonosify/discovery.py` — finding players; `_ssdp.py` searches the network and
-  `_zone_groups.py` parses the household's topology
+- `sonosify/discovery.py` — finding players; `ssdp.py` searches the network and
+  `zone_groups.py` parses the household's topology
 - `sonosify/topology.py` — snapshot of speakers and groups
 - `sonosify/models.py` — shared data models and playback enums
 - `sonosify/soap.py`, `sonosify/didl.py` — UPnP transport and metadata
-- `sonosify/_protocol.py` — internal UPnP routes, Control API namespaces and payloads
-- `sonosify/_parsing.py` — shared internal XML, header, and scalar parsing helpers
-- `sonosify/_network.py` — choosing the local address that reaches a player
-- `sonosify/_playback.py` — internal shuffle/repeat mapping
+- `sonosify/protocol.py` — internal UPnP routes, Control API namespaces and payloads
+- `sonosify/parsing.py` — shared internal XML, header, and scalar parsing helpers
+- `sonosify/network.py` — choosing the local address that reaches a player
+- `sonosify/playback.py` — internal shuffle/repeat mapping
 - `sonosify/clip/` — audio clips: models and options, `player.py` for playback,
   `media.py` for hosted and streamed audio, `server.py` and `websocket.py` for I/O
 - `sonosify/events/` — event models, services, parsing, routing, and subscriptions

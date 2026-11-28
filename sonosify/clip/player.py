@@ -5,8 +5,8 @@ import math
 from collections.abc import AsyncIterable, Awaitable, Callable
 from urllib.parse import urlparse
 
-from .._network import _local_ip_for
-from .._protocol import _ControlNamespace
+from ..network import _local_ip_for
+from ..protocol import _ControlNamespace
 from .hosted import HostedAudioClip
 from .media import _HostedAudio, _StreamedAudio
 from .models import AudioClip, AudioClipOptions, ClipContentType
