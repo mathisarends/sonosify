@@ -1,68 +1,21 @@
-from enum import StrEnum
-from typing import Annotated, ClassVar, Literal, NamedTuple
+from typing import ClassVar, Literal, NamedTuple
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..didl import parse_track_metadata
-from ..models import PlayMode, Track, TransportState
-
-
-class EventService(StrEnum):
-    ALARM_CLOCK = "alarm_clock"
-    AUDIO_IN = "audio_in"
-    AV_TRANSPORT = "av_transport"
-    CONTENT_DIRECTORY = "content_directory"
-    DEVICE_PROPERTIES = "device_properties"
-    GROUP_MANAGEMENT = "group_management"
-    GROUP_RENDERING_CONTROL = "group_rendering_control"
-    HT_CONTROL = "ht_control"
-    MUSIC_SERVICES = "music_services"
-    QUEUE = "queue"
-    RENDERER_CONNECTION_MANAGER = "renderer_connection_manager"
-    RENDERING_CONTROL = "rendering_control"
-    SERVER_CONNECTION_MANAGER = "server_connection_manager"
-    SYSTEM_PROPERTIES = "system_properties"
-    VIRTUAL_LINE_IN = "virtual_line_in"
-    ZONE_GROUP_TOPOLOGY = "zone_group_topology"
-
+from ..models import Track
+from ._fields import (
+    _CSV,
+    _Flag,
+    _Number,
+    _number,
+    _PlayMode,
+    _State,
+    _upnp_alias,
+)
+from .services import EventService
 
 type RawEventValues = dict[str, str]
-
-
-_UPNP_ALIAS_WORDS = {
-    "av": "AV",
-    "ht": "HT",
-    "id": "ID",
-    "ids": "IDs",
-    "idx": "IDX",
-    "ir": "IR",
-    "ssid": "SSID",
-    "tos": "TOS",
-    "uri": "URI",
-    "uuid": "UUID",
-    "uuids": "UUIDs",
-}
-_NON_UPNP_EVENT_FIELDS = frozenset(
-    {
-        "affected_services",
-        "enqueued_track",
-        "error",
-        "next_track",
-        "sequence",
-        "service",
-        "sid",
-        "track",
-        "values",
-    }
-)
-
-
-def _upnp_alias(name: str) -> str:
-    if name in _NON_UPNP_EVENT_FIELDS:
-        return name
-    return "".join(
-        _UPNP_ALIAS_WORDS.get(part, part.capitalize()) for part in name.split("_")
-    )
 
 
 class _TrackSource(NamedTuple):
@@ -76,45 +29,6 @@ class _TrackSource(NamedTuple):
 
 
 type _TrackSources = tuple[_TrackSource, ...]
-
-
-def _number(value: object) -> object:
-    if not isinstance(value, str):
-        return value
-    return int(value) if value.lstrip("-").isdigit() else None
-
-
-def _flag(value: object) -> object:
-    if not isinstance(value, str):
-        return value
-    return {"1": True, "true": True, "0": False, "false": False}.get(value.casefold())
-
-
-def _csv(value: object) -> object:
-    if not isinstance(value, str):
-        return value
-    return tuple(part.strip() for part in value.split(",") if part.strip())
-
-
-def _enum_or_none[E: StrEnum](enum: type[E]) -> BeforeValidator:
-    """UPnP players emit values outside the documented range; never reject them."""
-
-    def coerce(value: object) -> object:
-        if not isinstance(value, str):
-            return value
-        try:
-            return enum(value)
-        except ValueError:
-            return None
-
-    return BeforeValidator(coerce)
-
-
-type _Number = Annotated[int | None, BeforeValidator(_number)]
-type _Flag = Annotated[bool | None, BeforeValidator(_flag)]
-type _CSV = Annotated[tuple[str, ...], BeforeValidator(_csv)]
-type _State = Annotated[TransportState | None, _enum_or_none(TransportState)]
-type _PlayMode = Annotated[PlayMode | None, _enum_or_none(PlayMode)]
 
 
 class SonosEvent(BaseModel):
@@ -456,56 +370,6 @@ class ZoneGroupTopologyEvent(SonosEvent):
     areas_update_id: str = ""
     source_areas_update_id: str = ""
     net_settings_update_id: str = Field("", alias="NetsettingsUpdateID")
-
-
-_EVENT_TYPES: dict[EventService, type[SonosEvent]] = {
-    EventService.ALARM_CLOCK: AlarmClockEvent,
-    EventService.AUDIO_IN: AudioInEvent,
-    EventService.AV_TRANSPORT: AVTransportEvent,
-    EventService.CONTENT_DIRECTORY: ContentDirectoryEvent,
-    EventService.DEVICE_PROPERTIES: DevicePropertiesEvent,
-    EventService.GROUP_MANAGEMENT: GroupManagementEvent,
-    EventService.GROUP_RENDERING_CONTROL: GroupRenderingControlEvent,
-    EventService.HT_CONTROL: HTControlEvent,
-    EventService.MUSIC_SERVICES: MusicServicesEvent,
-    EventService.QUEUE: QueueEvent,
-    EventService.RENDERER_CONNECTION_MANAGER: RendererConnectionManagerEvent,
-    EventService.RENDERING_CONTROL: RenderingControlEvent,
-    EventService.SERVER_CONNECTION_MANAGER: ServerConnectionManagerEvent,
-    EventService.SYSTEM_PROPERTIES: SystemPropertiesEvent,
-    EventService.VIRTUAL_LINE_IN: VirtualLineInEvent,
-    EventService.ZONE_GROUP_TOPOLOGY: ZoneGroupTopologyEvent,
-}
-
-ALL_SERVICES = tuple(_EVENT_TYPES)
-DEFAULT_SERVICES = (EventService.AV_TRANSPORT, EventService.RENDERING_CONTROL)
-
-_SERVICE_ALIASES = {
-    "".join(character for character in service if character.isalnum()): service
-    for service in _EVENT_TYPES
-}
-
-
-def normalize_service(service: str | EventService) -> EventService | None:
-    """Resolve ``AVTransport``, ``av-transport``, ``av_transport`` to one member."""
-    key = "".join(character for character in service if character.isalnum())
-    return _SERVICE_ALIASES.get(key.casefold())
-
-
-def require_service(service: str | EventService) -> EventService:
-    normalized = normalize_service(service)
-    if normalized is None:
-        raise ValueError(f"unsupported event service: {service!r}")
-    return normalized
-
-
-def event_type(service: str | EventService) -> type[SonosEvent]:
-    normalized = normalize_service(service)
-    return UnknownSonosEvent if normalized is None else _EVENT_TYPES[normalized]
-
-
-def event_path(service: str | EventService) -> str:
-    return _EVENT_TYPES[require_service(service)].event_path
 
 
 def _track(values: RawEventValues, source: _TrackSource) -> Track | None:

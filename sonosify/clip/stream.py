@@ -1,9 +1,9 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 
-from ..errors import NetworkError
+from .media import _StreamedAudio
 from .models import AudioClip
-from .server import _STREAM_END, AudioClipServer, _StreamedAudio
+from .server import AudioClipServer
 from .websocket import AudioClipWebSocket
 
 
@@ -46,7 +46,7 @@ class AudioClipStream:
 
     @property
     def fetched(self) -> bool:
-        return self._streamed.requested.is_set()
+        return self._streamed.requested
 
     async def write(self, data: bytes) -> None:
         if not data:
@@ -60,7 +60,7 @@ class AudioClipStream:
                     return
                 await self._start()
                 return
-            await self._put(data)
+            await self._streamed.put(data)
 
     async def end(self) -> None:
         async with self._lock:
@@ -69,7 +69,7 @@ class AudioClipStream:
                 raise ValueError("audio clip stream must not be empty")
             if self._clip is None:
                 await self._start()
-            await self._put(_STREAM_END)
+            await self._streamed.finish()
             self._ended = True
 
     async def abort(self) -> None:
@@ -84,17 +84,17 @@ class AudioClipStream:
             if self._clip is not None:
                 await asyncio.shield(self._cancel(self._clip.id))
 
-    async def wait_until_fetched(self, *, timeout: float | None = None) -> None:
-        async with asyncio.timeout(timeout):
-            await self._wait(self._streamed.requested.wait())
+    async def wait_until_fetched(self, *, timeout_seconds: float | None = None) -> None:
+        async with asyncio.timeout(timeout_seconds):
+            await self._streamed.wait_until_requested()
 
-    async def wait_until_finished(self, *, timeout: float | None = None) -> AudioClip:
-        if self._clip is None:
-            raise RuntimeError("audio clip has not been loaded yet")
-        value = await self._wait(
-            self._websocket.wait_for_audio_clip(self._clip.id, timeout=timeout)
+    async def wait_until_finished(
+        self, *, timeout_seconds: float | None = None
+    ) -> AudioClip:
+        finished = self._websocket.wait_for_audio_clip(
+            self.id, timeout_seconds=timeout_seconds
         )
-        self._clip = AudioClip.model_validate(value)
+        self._clip = await self._streamed.run_while_available(finished)
         self._server.remove(self._token)
         return self._clip
 
@@ -109,57 +109,12 @@ class AudioClipStream:
             # Make buffered audio available before the player can request it.
             prefix = b"".join(self._prefix)
             self._prefix.clear()
-            await self._put(prefix)
+            await self._streamed.put(prefix)
             self._clip = await self._load()
         except BaseException:
             self._prefix.clear()
             self._server.remove(self._token)
             raise
-
-    async def _put(self, item: bytes | object) -> None:
-        if self._streamed.disconnected.is_set():
-            raise NetworkError("Sonos player disconnected from audio clip stream")
-        if self._streamed.closed.is_set() or self._streamed.unavailable.is_set():
-            raise NetworkError("audio clip stream was closed")
-        try:
-            self._streamed.queue.put_nowait(item)
-            return
-        except asyncio.QueueFull:
-            pass
-        put = asyncio.create_task(self._streamed.queue.put(item))
-        unavailable = asyncio.create_task(self._streamed.unavailable.wait())
-        try:
-            done, _ = await asyncio.wait(
-                {put, unavailable}, return_when=asyncio.FIRST_COMPLETED
-            )
-            if unavailable in done:
-                if self._streamed.disconnected.is_set():
-                    raise NetworkError(
-                        "Sonos player disconnected from audio clip stream"
-                    )
-                raise NetworkError("audio clip stream was closed")
-            await put
-        finally:
-            put.cancel()
-            unavailable.cancel()
-            await asyncio.gather(put, unavailable, return_exceptions=True)
-
-    async def _wait[T](self, operation: Awaitable[T]) -> T:
-        pending = asyncio.ensure_future(operation)
-        unavailable = asyncio.create_task(self._streamed.unavailable.wait())
-        try:
-            done, _ = await asyncio.wait(
-                {pending, unavailable}, return_when=asyncio.FIRST_COMPLETED
-            )
-            if pending in done:
-                return pending.result()
-            if self._streamed.disconnected.is_set():
-                raise NetworkError("Sonos player disconnected from audio clip stream")
-            raise NetworkError("audio clip stream was closed")
-        finally:
-            pending.cancel()
-            unavailable.cancel()
-            await asyncio.gather(pending, unavailable, return_exceptions=True)
 
     def _ensure_writable(self) -> None:
         if self._aborted:

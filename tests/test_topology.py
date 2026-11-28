@@ -1,9 +1,13 @@
 import pytest
 
-from sonosify.client import SonosClient
-from sonosify.errors import AmbiguousSpeakerError, SpeakerNotFoundError
-from sonosify.models import Group, Speaker
-from sonosify.topology import SonosSystem
+from sonosify import (
+    AmbiguousSpeakerError,
+    Group,
+    SonosClient,
+    SonosSystem,
+    Speaker,
+    SpeakerNotFoundError,
+)
 
 
 def test_system_finds_exact_and_fuzzy_room() -> None:
@@ -26,13 +30,13 @@ def test_system_finds_exact_and_fuzzy_room() -> None:
     assert system.find("off") == office
     assert system.coordinator_for(office) == kitchen
     with pytest.raises(AttributeError):
-        system.speakers = ()  # type: ignore[misc]
+        system.speakers = ()
 
 
 def test_system_exposes_configured_timeout() -> None:
-    system = SonosSystem((), (), timeout=3.5)
+    system = SonosSystem((), (), timeout_seconds=3.5)
 
-    assert system.timeout == 3.5
+    assert system.timeout_seconds == 3.5
 
 
 def test_system_reports_ambiguous_fuzzy_room() -> None:
@@ -49,7 +53,7 @@ def test_system_reports_ambiguous_fuzzy_room() -> None:
     except AmbiguousSpeakerError as exc:
         assert exc.matches == ("Office", "Offsite")
         with pytest.raises(AttributeError):
-            exc.matches = ()  # type: ignore[misc]
+            exc.matches = ()
     else:
         raise AssertionError("expected AmbiguousSpeakerError")
 

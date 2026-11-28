@@ -1,4 +1,4 @@
-from sonosify.errors import (
+from sonosify import (
     AmbiguousSpeakerError,
     DiscoveryError,
     LocalAPIError,

@@ -1,22 +1,11 @@
-import pytest
-
-import sonosify.events.models as events_models
-from sonosify.events import (
-    ALL_SERVICES,
+from sonosify import (
     AlarmClockEvent,
     AVTransportEvent,
     EventService,
     PlayMode,
     RenderingControlEvent,
     TransportState,
-    UnknownSonosEvent,
     ZoneGroupTopologyEvent,
-)
-from sonosify.events.models import (
-    event_path,
-    event_type,
-    normalize_service,
-    require_service,
 )
 
 
@@ -81,15 +70,21 @@ def test_rendering_control_event_coerces_flags_and_signed_numbers() -> None:
     assert event.night_mode is None
 
 
-def test_flag_csv_and_enum_coercers_pass_through_non_string_values() -> None:
-    # These BeforeValidators only parse raw SOAP string payloads; pydantic
-    # itself may pass through an already-correct type (e.g. a default), which
-    # must be returned untouched rather than mis-parsed as a string.
-    assert events_models._flag(True) is True
-    assert events_models._csv(("a", "b")) == ("a", "b")
+def test_fields_accept_values_that_are_already_typed() -> None:
+    event = AVTransportEvent(
+        transport_state=TransportState.PLAYING,
+        crossfade=True,
+        current_track=3,
+        transport_actions=("Play", "Pause"),
+    )
+    cleared = AVTransportEvent(transport_state=None, play_mode=None)
 
-    coerce_state = events_models._enum_or_none(TransportState).func
-    assert coerce_state(None) is None
+    assert event.transport_state is TransportState.PLAYING
+    assert event.crossfade is True
+    assert event.current_track == 3
+    assert event.transport_actions == ("Play", "Pause")
+    assert cleared.transport_state is None
+    assert cleared.play_mode is None
 
 
 def test_events_keep_undeclared_variables_in_values() -> None:
@@ -102,39 +97,3 @@ def test_events_keep_undeclared_variables_in_values() -> None:
 
 def test_alarm_clock_event_defaults_service() -> None:
     assert AlarmClockEvent().service is EventService.ALARM_CLOCK
-
-
-def test_normalize_service_accepts_punctuation_and_camel_case() -> None:
-    assert normalize_service("AVTransport") is EventService.AV_TRANSPORT
-    assert normalize_service("av_transport") is EventService.AV_TRANSPORT
-    assert normalize_service("rendering-control") is EventService.RENDERING_CONTROL
-    assert normalize_service(EventService.QUEUE) is EventService.QUEUE
-
-
-def test_normalize_service_returns_none_for_unknown_service() -> None:
-    assert normalize_service("nonexistent") is None
-
-
-def test_require_service_rejects_unknown_service() -> None:
-    with pytest.raises(ValueError, match="unsupported event service"):
-        require_service("nonexistent")
-
-
-def test_event_type_falls_back_to_unknown_event() -> None:
-    assert event_type("nonexistent") is UnknownSonosEvent
-    assert event_type("ZoneGroupTopology").event_path == "/ZoneGroupTopology/Event"
-
-
-@pytest.mark.parametrize("service", ALL_SERVICES)
-def test_every_service_maps_to_a_distinct_typed_event(service: EventService) -> None:
-    model = event_type(service)
-
-    assert model is not UnknownSonosEvent
-    assert model().service is service
-    assert event_path(service).endswith("/Event")
-
-
-def test_all_services_have_unique_event_paths() -> None:
-    paths = [event_path(service) for service in ALL_SERVICES]
-
-    assert len(set(paths)) == len(paths)

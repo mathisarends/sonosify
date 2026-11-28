@@ -12,13 +12,18 @@ from websockets.typing import Subprotocol
 
 from .._protocol import _ControlNamespace
 from ..errors import LocalAPIError, NetworkError
-from .models import AudioClip
+from .models import AudioClip, ClipStatus
 
 # The LAN handshake requires this header but doesn't authenticate its value.
 # This recognizable UUID-shaped placeholder is not a credential or secret.
 _API_KEY = "123e4567-e89b-12d3-a456-426655440000"
 _SUBPROTOCOL = Subprotocol("v1.api.smartspeaker.audio")
-_TERMINAL_CLIP_STATES = {"DISMISSED", "DONE", "ERROR", "INTERRUPTED"}
+_TERMINAL_CLIP_STATES = {
+    ClipStatus.DISMISSED,
+    ClipStatus.DONE,
+    ClipStatus.ERROR,
+    ClipStatus.INTERRUPTED,
+}
 _MAX_CACHED_CLIP_STATES = 128
 
 type _JsonObject = dict[str, Any]
@@ -33,9 +38,9 @@ class _MessageHeader(BaseModel):
 
 
 class AudioClipWebSocket:
-    def __init__(self, ip: str, *, timeout: float) -> None:
+    def __init__(self, ip: str, *, timeout_seconds: float) -> None:
         self._ip = ip
-        self._timeout = timeout
+        self._timeout_seconds = timeout_seconds
         self._connection: ClientConnection | None = None
         self._connection_error: Exception | None = None
         self._reader_task: asyncio.Task[None] | None = None
@@ -50,7 +55,7 @@ class AudioClipWebSocket:
         command: Mapping[str, Any],
         options: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        payload = json.dumps([dict(command), dict(options or {})])
+        payload = json.dumps([dict(command), {} if options is None else dict(options)])
 
         async with self._command_lock:
             connection = await self._open()
@@ -58,7 +63,7 @@ class AudioClipWebSocket:
             response = loop.create_future()
             self._pending_response = response
             try:
-                async with asyncio.timeout(self._timeout):
+                async with asyncio.timeout(self._timeout_seconds):
                     await connection.send(payload)
                     return await response
             except asyncio.CancelledError:
@@ -89,9 +94,9 @@ class AudioClipWebSocket:
         self._audio_clip_subscribed = True
 
     async def wait_for_audio_clip(
-        self, clip_id: str, *, timeout: float | None = None
+        self, clip_id: str, *, timeout_seconds: float | None = None
     ) -> AudioClip:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(timeout_seconds):
             while True:
                 current = self._clip_states.get(clip_id)
                 if current is not None and current.status in _TERMINAL_CLIP_STATES:
@@ -139,8 +144,8 @@ class AudioClipWebSocket:
                 additional_headers={"X-Sonos-Api-Key": _API_KEY},
                 subprotocols=[_SUBPROTOCOL],
                 compression=None,
-                open_timeout=self._timeout,
-                close_timeout=self._timeout,
+                open_timeout=self._timeout_seconds,
+                close_timeout=self._timeout_seconds,
                 proxy=None,
                 ssl=ssl_context,
             )
@@ -158,7 +163,8 @@ class AudioClipWebSocket:
         error: Exception | None = None
         try:
             while True:
-                header, body = _parse_message(await connection.recv())
+                raw_message = await connection.recv()
+                header, body = _parse_message(raw_message)
                 if header.success is not None:
                     self._resolve_response(header, body)
                 else:
@@ -168,6 +174,7 @@ class AudioClipWebSocket:
         except (OSError, WebSocketException) as exc:
             error = NetworkError(f"local Sonos WebSocket connection lost: {exc}")
         except Exception as exc:
+            # Nobody awaits this task, so pending commands must receive the error.
             error = exc
         finally:
             if self._connection is connection:

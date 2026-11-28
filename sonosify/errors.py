@@ -33,7 +33,7 @@ class LocalAPIError(SonosifyError):
     def __init__(
         self, message: str, *, response: dict[str, object] | None = None
     ) -> None:
-        self._response = response or {}
+        self._response = {} if response is None else response
         super().__init__(message)
 
     @classmethod

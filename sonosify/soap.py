@@ -8,9 +8,9 @@ import httpx2
 from ._parsing import _find_element, _local_name
 from .errors import NetworkError, UPnPError
 
-_SOAP_ENV_NS = "http://schemas.xmlsoap.org/soap/envelope/"
+_logger = logging.getLogger(__name__)
 
-logger = logging.getLogger(__name__)
+_SOAP_ENV_NS = "http://schemas.xmlsoap.org/soap/envelope/"
 
 
 async def soap_call(
@@ -21,7 +21,7 @@ async def soap_call(
     args: Mapping[str, object] | None = None,
 ) -> dict[str, str]:
     envelope = _build_envelope(service_urn, action, args)
-    logger.debug("-> POST %s %s#%s\n%s", endpoint_url, service_urn, action, envelope)
+    _logger.debug("-> POST %s %s#%s\n%s", endpoint_url, service_urn, action, envelope)
     try:
         response = await client.post(
             endpoint_url,
@@ -35,7 +35,7 @@ async def soap_call(
         raise NetworkError(f"request to {endpoint_url} timed out") from exc
     except httpx2.RequestError as exc:
         raise NetworkError(f"request to {endpoint_url} failed: {exc}") from exc
-    logger.debug(
+    _logger.debug(
         "<- %s %s#%s\n%s", response.status_code, service_urn, action, response.text
     )
     if response.status_code == httpx2.codes.OK:
@@ -59,7 +59,7 @@ def _build_envelope(
         "<s:Body>",
         f'<u:{action} xmlns:u="{escape(service_urn, quote=True)}">',
     ]
-    for key, value in sorted((args or {}).items()):
+    for key, value in sorted(({} if args is None else args).items()):
         safe_key = _safe_tag(key)
         body.append(f"<{safe_key}>{escape(str(value), quote=False)}</{safe_key}>")
     body.extend([f"</u:{action}>", "</s:Body>", "</s:Envelope>"])

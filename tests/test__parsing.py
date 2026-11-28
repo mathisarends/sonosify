@@ -1,6 +1,11 @@
 from xml.etree import ElementTree
 
-from sonosify._parsing import _find_element, _int_or_none, _local_name, _parse_headers
+from sonosify._parsing import (
+    _find_element,  # smelt: ignore[TST002] -- shared parsing primitive
+    _int_or_none,  # smelt: ignore[TST002] -- shared parsing primitive
+    _local_name,  # smelt: ignore[TST002] -- shared parsing primitive
+    _parse_headers,  # smelt: ignore[TST002] -- shared parsing primitive
+)
 
 
 def test_local_name_strips_namespace() -> None:

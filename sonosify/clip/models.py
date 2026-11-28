@@ -1,6 +1,6 @@
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AliasGenerator, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 
@@ -28,6 +28,33 @@ class ClipStatus(StrEnum):
     DISMISSED = "DISMISSED"
     ERROR = "ERROR"
     INTERRUPTED = "INTERRUPTED"
+
+
+class ClipContentType(StrEnum):
+    MPEG = "audio/mpeg"
+    WAV = "audio/wav"
+
+
+class AudioClipOptions(BaseModel):
+    """How a clip plays, independent of where its audio comes from.
+
+    Serializes to the option names of the ``loadAudioClip`` command.
+    """
+
+    model_config = ConfigDict(
+        alias_generator=AliasGenerator(serialization_alias=to_camel),
+        extra="forbid",
+        frozen=True,
+    )
+
+    app_id: str = Field(min_length=1, max_length=127)
+    name: str = Field("sonosify", min_length=1, max_length=64)
+    volume: int | None = Field(None, ge=0, le=100)
+    priority: ClipPriority = ClipPriority.LOW
+    clip_type: ClipType | None = None
+    led_behavior: ClipLEDBehavior = Field(
+        ClipLEDBehavior.NONE, serialization_alias="clipLEDBehavior"
+    )
 
 
 class AudioClip(BaseModel):

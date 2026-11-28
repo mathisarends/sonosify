@@ -37,5 +37,8 @@ jobs:
       - name: Format check (ruff)
         run: uv run --python ${{ matrix.python-version }} ruff format --check .
 
+      - name: Architecture and conventions (smelt)
+        run: uv run --python ${{ matrix.python-version }} smelt check --fail-on warning --strict-coverage
+
       - name: Run tests
         run: uv run --python ${{ matrix.python-version }} pytest

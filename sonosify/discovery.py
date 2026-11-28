@@ -1,61 +1,20 @@
 import asyncio
-import select
-import socket
-import time
 from collections.abc import Iterable
 from enum import StrEnum
 from urllib.parse import urlparse
 from xml.etree import ElementTree
 
 import httpx2
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from ._parsing import _element_text, _find_element, _local_name, _parse_headers
-from .client import DEFAULT_TIMEOUT, SonosClient
+from ._parsing import _element_text, _find_element
+from ._ssdp import _find_player_locations
+from ._zone_groups import _Household, _parse_household
+from .client import DEFAULT_TIMEOUT_SECONDS, SonosClient
 from .errors import DiscoveryError
 from .models import Group, Speaker
 from .topology import SonosSystem
 
-_DEFAULT_DISCOVERY_TIMEOUT = 2.0
-
-
-async def discover(
-    *,
-    timeout: float = DEFAULT_TIMEOUT,
-    discovery_timeout: float = _DEFAULT_DISCOVERY_TIMEOUT,
-    include_invisible: bool = False,
-) -> SonosSystem:
-    locations = await asyncio.to_thread(_ssdp_locations, discovery_timeout)
-    if not locations:
-        raise DiscoveryError("no Sonos speakers discovered via SSDP")
-
-    speakers = await _speakers_from_locations(locations, timeout)
-    if not speakers:
-        raise DiscoveryError(
-            "Sonos speakers responded but no device metadata could be parsed"
-        )
-
-    topology = await _topology_from_speakers(speakers, timeout)
-    if topology:
-        speakers, groups = topology
-    else:
-        groups = _groups_from_speakers(speakers)
-
-    if not include_invisible:
-        speakers = tuple(speaker for speaker in speakers if not speaker.invisible)
-        groups = tuple(
-            Group(
-                id=group.id,
-                coordinator_uid=group.coordinator_uid,
-                members=tuple(s for s in group.members if not s.invisible),
-            )
-            for group in groups
-            if any(not s.invisible for s in group.members)
-        )
-
-    return SonosSystem(speakers, groups, timeout)
-
-
+_DEFAULT_DISCOVERY_TIMEOUT_SECONDS = 2.0
 _UUID_PREFIX = "uuid:"
 
 
@@ -66,103 +25,36 @@ class _DeviceTag(StrEnum):
     UDN = "UDN"
 
 
-class _ZoneTag(StrEnum):
-    GROUP = "ZoneGroup"
-    MEMBER = "ZoneGroupMember"
-
-
-class _ZoneGroupAttributes(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="ignore")
-
-    id: str = Field(alias="ID", min_length=1)
-    coordinator_uid: str = Field(alias="Coordinator", min_length=1)
-
-
-class _ZoneGroupMemberAttributes(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="ignore")
-
-    uid: str = Field(alias="UUID", min_length=1)
-    location: str = Field(alias="Location", min_length=1)
-    zone_name: str = Field("", alias="ZoneName")
-    invisible: bool = Field(False, alias="Invisible")
-
-
-_SSDP_ADDRESS = ("239.255.255.250", 1900)
-_SONOS_ST = "urn:schemas-upnp-org:device:ZonePlayer:1"
-_SSDP_SEARCH_MESSAGE = "\r\n".join(
-    [
-        "M-SEARCH * HTTP/1.1",
-        f"HOST: {_SSDP_ADDRESS[0]}:{_SSDP_ADDRESS[1]}",
-        'MAN: "ssdp:discover"',
-        "MX: 1",
-        f"ST: {_SONOS_ST}",
-        "",
-        "",
-    ]
-).encode()
-
-
-def _ssdp_locations(timeout: float) -> set[str]:
-    # Windows commonly prefers a virtual adapter for multicast. Send from every
-    # local IPv4 address and use one deadline so extra adapters add no latency.
-    locations: set[str] = set()
-    sockets: list[socket.socket] = []
-    try:
-        for address in _local_ipv4_addresses() or ("0.0.0.0",):
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
-            try:
-                sock.bind((address, 0))
-                if address != "0.0.0.0":
-                    sock.setsockopt(
-                        socket.IPPROTO_IP,
-                        socket.IP_MULTICAST_IF,
-                        socket.inet_aton(address),
-                    )
-                sock.setblocking(False)
-                sock.sendto(_SSDP_SEARCH_MESSAGE, _SSDP_ADDRESS)
-            except OSError:
-                sock.close()
-                continue
-            sockets.append(sock)
-
-        deadline = time.monotonic() + timeout
-        while sockets and (remaining := deadline - time.monotonic()) > 0:
-            readable, _, _ = select.select(sockets, [], [], remaining)
-            if not readable:
-                break
-            for sock in readable:
-                try:
-                    data, _ = sock.recvfrom(65535)
-                except BlockingIOError:
-                    continue
-                _, headers = _parse_headers(data.decode(errors="ignore"))
-                location = headers.get("location")
-                if location:
-                    locations.add(location)
-    finally:
-        for sock in sockets:
-            sock.close()
-    return locations
-
-
-def _local_ipv4_addresses() -> tuple[str, ...]:
-    try:
-        candidates = socket.getaddrinfo(
-            socket.gethostname(), None, socket.AF_INET, socket.SOCK_DGRAM
-        )
-    except OSError:
-        return ()
-    return tuple(
-        dict.fromkeys(
-            address[0] for *_, address in candidates if address[0] != "127.0.0.1"
-        )
+async def discover(
+    *,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    discovery_timeout_seconds: float = _DEFAULT_DISCOVERY_TIMEOUT_SECONDS,
+    include_invisible: bool = False,
+) -> SonosSystem:
+    locations = await asyncio.to_thread(
+        _find_player_locations, discovery_timeout_seconds
     )
+    if not locations:
+        raise DiscoveryError("no Sonos speakers discovered via SSDP")
+
+    speakers = await _speakers_from_locations(locations, timeout_seconds)
+    if not speakers:
+        raise DiscoveryError(
+            "Sonos speakers responded but no device metadata could be parsed"
+        )
+
+    household = await _query_household(speakers, timeout_seconds)
+    if household is None:
+        household = _Household(speakers, _groups_from_speakers(speakers))
+    if not include_invisible:
+        household = _without_invisible(household)
+    return SonosSystem(household.speakers, household.groups, timeout_seconds)
 
 
 async def _speakers_from_locations(
-    locations: Iterable[str], timeout: float
+    locations: Iterable[str], timeout_seconds: float
 ) -> tuple[Speaker, ...]:
-    async with httpx2.AsyncClient(timeout=timeout) as client:
+    async with httpx2.AsyncClient(timeout=timeout_seconds) as client:
         tasks = [_speaker_from_location(client, location) for location in locations]
         results = await asyncio.gather(*tasks)
     speakers = {
@@ -197,68 +89,37 @@ def _speaker_from_device_xml(location: str, xml_text: str) -> Speaker:
     )
 
 
-async def _topology_from_speakers(
-    speakers: tuple[Speaker, ...], timeout: float
-) -> tuple[tuple[Speaker, ...], tuple[Group, ...]] | None:
+async def _query_household(
+    speakers: tuple[Speaker, ...], timeout_seconds: float
+) -> _Household | None:
     by_uid = {speaker.uid: speaker for speaker in speakers if speaker.uid}
     for speaker in speakers:
         try:
-            async with SonosClient.from_speaker(speaker, timeout=timeout) as client:
+            async with SonosClient.from_speaker(
+                speaker, timeout_seconds=timeout_seconds
+            ) as client:
                 state = await client.get_zone_group_state()
         except Exception:
+            # Any player knows the whole household, so one that fails is skipped.
             continue
-        parsed = _parse_topology(state, by_uid)
-        if parsed is not None:
-            return parsed
+        household = _parse_household(state, by_uid)
+        if household is not None:
+            return household
     return None
 
 
-def _parse_topology(
-    state: str, known: dict[str, Speaker]
-) -> tuple[tuple[Speaker, ...], tuple[Group, ...]] | None:
-    if not state:
-        return None
-    try:
-        root = ElementTree.fromstring(state)
-    except ElementTree.ParseError:
-        return None
-
-    speakers: dict[str, Speaker] = {}
-    groups: list[Group] = []
-    try:
-        for zone_group in root.iter():
-            if _local_name(zone_group.tag) != _ZoneTag.GROUP:
-                continue
-            group_data = _ZoneGroupAttributes.model_validate(zone_group.attrib)
-            members: list[Speaker] = []
-            for member in list(zone_group):
-                if _local_name(member.tag) != _ZoneTag.MEMBER:
-                    continue
-                member_data = _ZoneGroupMemberAttributes.model_validate(member.attrib)
-                parsed_location = urlparse(member_data.location)
-                base = known.get(member_data.uid)
-                speaker = Speaker(
-                    ip=parsed_location.hostname or (base.ip if base else ""),
-                    port=parsed_location.port or (base.port if base else 1400),
-                    room_name=member_data.zone_name or (base.room_name if base else ""),
-                    uid=member_data.uid,
-                    zone_name=member_data.zone_name,
-                    coordinator_uid=group_data.coordinator_uid,
-                    is_coordinator=member_data.uid == group_data.coordinator_uid,
-                    invisible=member_data.invisible,
-                )
-                speakers[member_data.uid] = speaker
-                members.append(speaker)
-            groups.append(
-                Group(
-                    id=group_data.id,
-                    coordinator_uid=group_data.coordinator_uid,
-                    members=tuple(members),
-                )
-            )
-    except (ValidationError, ValueError):
-        return None
-    return tuple(speakers.values()), tuple(groups)
+def _without_invisible(household: _Household) -> _Household:
+    speakers = tuple(s for s in household.speakers if not s.invisible)
+    groups = tuple(
+        Group(
+            id=group.id,
+            coordinator_uid=group.coordinator_uid,
+            members=tuple(s for s in group.members if not s.invisible),
+        )
+        for group in household.groups
+        if any(not s.invisible for s in group.members)
+    )
+    return _Household(speakers, groups)
 
 
 def _groups_from_speakers(speakers: tuple[Speaker, ...]) -> tuple[Group, ...]:

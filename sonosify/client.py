@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
-import math
 from collections.abc import AsyncIterable, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from typing import Self
@@ -15,16 +13,12 @@ from ._playback import _play_mode, _repeat_from_play_mode
 from ._protocol import _ControlNamespace, _duck_options, _UPnPService
 from .clip import (
     AudioClip,
+    AudioClipOptions,
     AudioClipStream,
-    ClipLEDBehavior,
-    ClipPriority,
-    ClipType,
+    ClipContentType,
     HostedAudioClip,
-    streaming_wav_header,
 )
-from .clip._pcm import _play_pcm
-from .clip._validation import _validate_audio_clip_arguments
-from .clip.server import AudioClipServer, _local_ip_for
+from .clip.player import _AudioClipPlayer
 from .clip.websocket import AudioClipWebSocket
 from .didl import (
     parse_favorites,
@@ -49,7 +43,7 @@ from .models import (
 )
 from .soap import soap_call
 
-DEFAULT_TIMEOUT = 15.0
+DEFAULT_TIMEOUT_SECONDS = 15.0
 
 
 class SonosClient:
@@ -59,34 +53,58 @@ class SonosClient:
         *,
         port: int = 1400,
         uid: str = "",
-        timeout: float = DEFAULT_TIMEOUT,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         http_client: httpx2.AsyncClient | None = None,
+        resolve_transport: Callable[[], Awaitable[SonosClient]] | None = None,
     ) -> None:
+        """Control the player at ``ip``.
+
+        ``resolve_transport`` returns the client of the current group coordinator,
+        which receives transport, queue and group-volume commands. Without it the
+        player addresses itself.
+        """
         self._ip = ip
         self._port = port
         self._uid = uid
-        self._transport_resolver: Callable[[], Awaitable[SonosClient]] | None = None
+        self._resolve_transport = resolve_transport
         self._close_lock = asyncio.Lock()
         self._closed = False
         self._owns_client = http_client is None
-        self._http = http_client or httpx2.AsyncClient(timeout=timeout)
-        self._audio_clip_websocket = AudioClipWebSocket(ip, timeout=timeout)
-        self._audio_clip_server: AudioClipServer | None = None
+        self._http = (
+            httpx2.AsyncClient(timeout=timeout_seconds)
+            if http_client is None
+            else http_client
+        )
+        self._websocket = AudioClipWebSocket(ip, timeout_seconds=timeout_seconds)
+        self._clips = _AudioClipPlayer(
+            ip,
+            websocket=self._websocket,
+            resolve_player_id=self._get_or_fetch_player_id,
+        )
+
+    async def __aenter__(self) -> Self:
+        self._ensure_open()
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        await self.close()
 
     @classmethod
     def from_speaker(
         cls,
         speaker: Speaker,
         *,
-        timeout: float = DEFAULT_TIMEOUT,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         http_client: httpx2.AsyncClient | None = None,
+        resolve_transport: Callable[[], Awaitable[SonosClient]] | None = None,
     ) -> Self:
         return cls(
             speaker.ip,
             port=speaker.port,
             uid=speaker.uid,
-            timeout=timeout,
+            timeout_seconds=timeout_seconds,
             http_client=http_client,
+            resolve_transport=resolve_transport,
         )
 
     @property
@@ -114,256 +132,78 @@ class SonosClient:
             if self._closed:
                 return
             self._closed = True
-            server, self._audio_clip_server = self._audio_clip_server, None
             async with AsyncExitStack() as cleanup:
                 if self._owns_client:
                     cleanup.push_async_callback(self._http.aclose)
-                if server is not None:
-                    cleanup.push_async_callback(asyncio.to_thread, server.close)
-                cleanup.push_async_callback(self._audio_clip_websocket.close)
-
-    async def __aenter__(self) -> Self:
-        self._ensure_open()
-        return self
-
-    async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
-        await self.close()
+                cleanup.push_async_callback(self._websocket.close)
+                cleanup.push_async_callback(self._clips.close)
 
     async def play_audio_clip(
         self,
         stream_url: str | None = None,
         *,
-        app_id: str,
-        name: str = "sonosify",
-        volume: int | None = None,
-        priority: ClipPriority = ClipPriority.LOW,
-        clip_type: ClipType | None = None,
+        options: AudioClipOptions,
         http_authorization: str | None = None,
-        led_behavior: ClipLEDBehavior = ClipLEDBehavior.NONE,
     ) -> AudioClip:
-        _validate_audio_clip_arguments(
-            stream_url=stream_url,
-            app_id=app_id,
-            name=name,
-            volume=volume,
-            http_authorization=http_authorization,
+        return await self._clips.play(
+            stream_url, options=options, http_authorization=http_authorization
         )
-
-        options: dict[str, object] = {
-            "name": name,
-            "appId": app_id,
-            "priority": priority.value,
-            "clipLEDBehavior": led_behavior.value,
-        }
-        if stream_url is not None:
-            options["streamUrl"] = stream_url
-        if volume is not None:
-            options["volume"] = volume
-        if clip_type is not None:
-            options["clipType"] = clip_type.value
-        if http_authorization is not None:
-            options["httpAuthorization"] = http_authorization
-
-        player_id = await self._get_or_fetch_player_id()
-        result = await self._audio_clip_websocket.send_command(
-            {
-                "namespace": _ControlNamespace.AUDIO_CLIP,
-                "command": "loadAudioClip",
-                "playerId": player_id,
-            },
-            options,
-        )
-        return AudioClip.model_validate(result)
 
     async def play_audio_clip_data(
         self,
         audio: bytes,
         *,
-        content_type: str = "audio/wav",
+        options: AudioClipOptions,
+        content_type: ClipContentType = ClipContentType.WAV,
         local_host: str | None = None,
-        app_id: str,
-        name: str = "sonosify",
-        volume: int | None = None,
-        priority: ClipPriority = ClipPriority.LOW,
-        clip_type: ClipType | None = None,
-        led_behavior: ClipLEDBehavior = ClipLEDBehavior.NONE,
     ) -> HostedAudioClip:
-        if not audio:
-            raise ValueError("audio clip data must not be empty")
-        if content_type not in {"audio/mpeg", "audio/wav"}:
-            raise ValueError("content_type must be 'audio/mpeg' or 'audio/wav'")
-        _validate_audio_clip_arguments(
-            stream_url=None,
-            app_id=app_id,
-            name=name,
-            volume=volume,
-            http_authorization=None,
-        )
-
-        await self.prepare_audio()
-        server = self._ensure_audio_clip_server()
-        token, fetched = server.add(audio, content_type)
-        host = local_host or _local_ip_for(self._ip)
-        stream_url = f"http://{host}:{server.port}/{token}"
-        try:
-            clip = await self.play_audio_clip(
-                stream_url,
-                app_id=app_id,
-                name=name,
-                volume=volume,
-                priority=priority,
-                clip_type=clip_type,
-                led_behavior=led_behavior,
-            )
-        except BaseException:
-            server.remove(token)
-            raise
-        return HostedAudioClip(
-            clip,
-            fetched=fetched,
-            server=server,
-            token=token,
-            websocket=self._audio_clip_websocket,
-            cancel=self.cancel_audio_clip,
+        return await self._clips.play_data(
+            audio, options=options, content_type=content_type, local_host=local_host
         )
 
     async def cancel_audio_clip(self, clip_id: str) -> None:
-        if not clip_id:
-            raise ValueError("clip_id must not be empty")
-        player_id = await self._get_or_fetch_player_id()
-        await self._audio_clip_websocket.send_command(
-            {
-                "namespace": _ControlNamespace.AUDIO_CLIP,
-                "command": "cancelAudioClip",
-                "playerId": player_id,
-            },
-            {"id": clip_id},
-        )
+        await self._clips.cancel(clip_id)
 
     async def stream_audio_clip(
         self,
         *,
-        content_type: str = "audio/wav",
+        options: AudioClipOptions,
+        content_type: ClipContentType = ClipContentType.WAV,
         prebuffer_bytes: int = 0,
         local_host: str | None = None,
-        app_id: str,
-        name: str = "sonosify",
-        volume: int | None = None,
-        priority: ClipPriority = ClipPriority.LOW,
-        clip_type: ClipType | None = None,
-        led_behavior: ClipLEDBehavior = ClipLEDBehavior.NONE,
     ) -> AudioClipStream:
-        if content_type not in {"audio/mpeg", "audio/wav"}:
-            raise ValueError("content_type must be 'audio/mpeg' or 'audio/wav'")
-        if prebuffer_bytes < 0:
-            raise ValueError("prebuffer_bytes must not be negative")
-        _validate_audio_clip_arguments(
-            stream_url=None,
-            app_id=app_id,
-            name=name,
-            volume=volume,
-            http_authorization=None,
-        )
-
-        await self.prepare_audio()
-        server = self._ensure_audio_clip_server()
-        token, streamed = server.add_stream(content_type)
-        host = local_host or _local_ip_for(self._ip)
-        stream_url = f"http://{host}:{server.port}/{token}"
-        load = functools.partial(
-            self.play_audio_clip,
-            stream_url,
-            app_id=app_id,
-            name=name,
-            volume=volume,
-            priority=priority,
-            clip_type=clip_type,
-            led_behavior=led_behavior,
-        )
-        return AudioClipStream(
-            streamed=streamed,
-            server=server,
-            token=token,
-            websocket=self._audio_clip_websocket,
-            load=load,
-            cancel=self.cancel_audio_clip,
+        return await self._clips.stream(
+            options=options,
+            content_type=content_type,
             prebuffer_bytes=prebuffer_bytes,
+            local_host=local_host,
         )
 
     async def prepare_audio(self) -> None:
-        async with self._close_lock:
-            player_id = await self._get_or_fetch_player_id()
-            await self._audio_clip_websocket.subscribe_audio_clips(player_id)
-            self._ensure_audio_clip_server()
+        await self._clips.prepare()
 
     async def play_pcm(
         self,
         chunks: AsyncIterable[bytes],
         *,
+        options: AudioClipOptions,
         sample_rate: int,
         channels: int = 1,
         sample_width: int = 2,
         prebuffer_seconds: float = 0.0,
-        timeout: float | None = 60.0,
+        timeout_seconds: float | None = 60.0,
         local_host: str | None = None,
-        app_id: str,
-        name: str = "sonosify",
-        volume: int | None = None,
-        priority: ClipPriority = ClipPriority.LOW,
-        clip_type: ClipType | None = None,
-        led_behavior: ClipLEDBehavior = ClipLEDBehavior.NONE,
     ) -> AudioClip:
-        header = streaming_wav_header(sample_rate, channels, sample_width)
-        if not math.isfinite(prebuffer_seconds) or prebuffer_seconds < 0:
-            raise ValueError("prebuffer_seconds must be finite and non-negative")
-        frame_size = channels * sample_width
-        prebuffer_bytes = (
-            len(header) + math.ceil(prebuffer_seconds * sample_rate) * frame_size
-            if prebuffer_seconds
-            else 0
+        return await self._clips.play_pcm(
+            chunks,
+            options=options,
+            sample_rate=sample_rate,
+            channels=channels,
+            sample_width=sample_width,
+            prebuffer_seconds=prebuffer_seconds,
+            timeout_seconds=timeout_seconds,
+            local_host=local_host,
         )
-        async with asyncio.timeout(timeout):
-            stream = await self.stream_audio_clip(
-                prebuffer_bytes=prebuffer_bytes,
-                local_host=local_host,
-                app_id=app_id,
-                name=name,
-                volume=volume,
-                priority=priority,
-                clip_type=clip_type,
-                led_behavior=led_behavior,
-            )
-            return await _play_pcm(stream, chunks, header=header, frame_size=frame_size)
-
-    async def _get_or_fetch_player_id(self) -> str:
-        self._ensure_open()
-        if self._uid:
-            return self._uid
-        try:
-            response = await self._http.get(
-                f"{self.base_url}/xml/device_description.xml"
-            )
-            response.raise_for_status()
-        except httpx2.HTTPError as exc:
-            raise NetworkError(
-                f"cannot read Sonos device identity from {self._ip}: {exc}"
-            ) from exc
-        try:
-            root = ElementTree.fromstring(response.content)
-        except ElementTree.ParseError as exc:
-            raise LocalAPIError("player returned invalid device metadata") from exc
-        for element in root.iter():
-            if _local_name(element.tag) == "UDN" and element.text:
-                self._uid = element.text.strip().removeprefix("uuid:")
-                if self._uid:
-                    return self._uid
-        raise LocalAPIError("player device metadata contains no UDN")
-
-    def _ensure_audio_clip_server(self) -> AudioClipServer:
-        self._ensure_open()
-        if self._audio_clip_server is None:
-            self._audio_clip_server = AudioClipServer()
-        return self._audio_clip_server
 
     async def play(self) -> None:
         await self._av_transport("Play", Speed="1")
@@ -670,11 +510,35 @@ class SonosClient:
         result = await self._soap(_UPnPService.DEVICE_PROPERTIES, "GetZoneAttributes")
         return result.get("CurrentZoneName", "")
 
+    async def _get_or_fetch_player_id(self) -> str:
+        self._ensure_open()
+        if self._uid:
+            return self._uid
+        try:
+            response = await self._http.get(
+                f"{self.base_url}/xml/device_description.xml"
+            )
+            response.raise_for_status()
+        except httpx2.HTTPError as exc:
+            raise NetworkError(
+                f"cannot read Sonos device identity from {self._ip}: {exc}"
+            ) from exc
+        try:
+            root = ElementTree.fromstring(response.content)
+        except ElementTree.ParseError as exc:
+            raise LocalAPIError("player returned invalid device metadata") from exc
+        for element in root.iter():
+            if _local_name(element.tag) == "UDN" and element.text:
+                self._uid = element.text.strip().removeprefix("uuid:")
+                if self._uid:
+                    return self._uid
+        raise LocalAPIError("player device metadata contains no UDN")
+
     async def _transport_client(self) -> SonosClient:
         self._ensure_open()
-        if self._transport_resolver is None:
+        if self._resolve_transport is None:
             return self
-        return await self._transport_resolver()
+        return await self._resolve_transport()
 
     async def _av_transport(self, action: str, **args: object) -> dict[str, str]:
         transport = await self._transport_client()
@@ -684,7 +548,7 @@ class SonosClient:
 
     async def _player_volume(self, command: str, options: dict[str, object]) -> None:
         player_id = await self._get_or_fetch_player_id()
-        await self._audio_clip_websocket.send_command(
+        await self._websocket.send_command(
             {
                 "namespace": _ControlNamespace.PLAYER_VOLUME,
                 "command": command,
