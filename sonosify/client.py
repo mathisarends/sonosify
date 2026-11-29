@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterable, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterable, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from typing import Self
 from xml.etree import ElementTree
@@ -24,11 +24,8 @@ from .didl import (
     radio_uri,
 )
 from .errors import LocalAPIError, NetworkError
-from .events import (
-    DEFAULT_SERVICES,
-    EventService,
-    EventSubscription,
-)
+from .events import DEFAULT_SERVICES, EventService, SonosEvent
+from .events.subscription import _EventSubscription
 from .models import (
     Favorite,
     PlaybackState,
@@ -81,6 +78,7 @@ class SpeakerClient:
             websocket=self._websocket,
             resolve_player_id=self._get_or_fetch_player_id,
         )
+        self._event_subscriptions: set[_EventSubscription] = set()
 
     async def __aenter__(self) -> Self:
         self._ensure_open()
@@ -137,6 +135,9 @@ class SpeakerClient:
                     cleanup.push_async_callback(self._http.aclose)
                 cleanup.push_async_callback(self._websocket.close)
                 cleanup.push_async_callback(self._clips.close)
+                for subscription in self._event_subscriptions:
+                    cleanup.push_async_callback(subscription.close)
+                self._event_subscriptions.clear()
 
     async def play_audio_clip(
         self,
@@ -484,16 +485,16 @@ class SpeakerClient:
             InstanceID="0",
         )
 
-    def watch(
+    async def watch(
         self,
         *,
         services: Sequence[str | EventService] = DEFAULT_SERVICES,
         callback_host: str | None = None,
         callback_port: int = 0,
         timeout_seconds: int = 300,
-    ) -> EventSubscription:
+    ) -> AsyncGenerator[SonosEvent]:
         self._ensure_open()
-        return EventSubscription(
+        subscription = _EventSubscription(
             self._ip,
             port=self._port,
             services=services,
@@ -501,6 +502,14 @@ class SpeakerClient:
             callback_port=callback_port,
             timeout_seconds=timeout_seconds,
         )
+        self._event_subscriptions.add(subscription)
+        try:
+            await subscription.start()
+            async for event in subscription:
+                yield event
+        finally:
+            await subscription.close()
+            self._event_subscriptions.discard(subscription)
 
     async def get_zone_group_state(self) -> str:
         result = await self._soap(_UPnPService.ZONE_GROUP_TOPOLOGY, "GetZoneGroupState")

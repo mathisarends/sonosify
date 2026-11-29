@@ -7,6 +7,11 @@ API, and every break is listed here with its migration.
 
 ### Breaking changes
 
+- `SonosController.watch()` and `SpeakerClient.watch()` now return async
+  generators of typed events. Use `async for event in controller.watch(room)`
+  in place of the subscription context and its `on()` and `run()` methods.
+  Use `contextlib.aclosing()` to end a stream early while keeping the controller
+  or client open.
 - `await controller.speakers()` now returns managed `SpeakerClient` objects.
   Individual room lookups reuse the same clients. For metadata, use
   `system = await controller.discover()` and read `system.speakers`.
@@ -48,9 +53,6 @@ API, and every break is listed here with its migration.
   | `discover(timeout=, discovery_timeout=)` | `timeout_seconds=`, `discovery_timeout_seconds=` |
   | `SonosClient.play_pcm(timeout=)` | `timeout_seconds=` |
   | `HostedAudioClip` and `AudioClipStream`: `wait_until_fetched(timeout=)`, `wait_until_finished(timeout=)` | `timeout_seconds=` |
-  | `EventSubscription.next_event(timeout)` | `next_event(timeout_seconds=)`, now keyword-only |
-  | `EventSubscription.events(timeout=)` | `timeout_seconds=` |
-  | `EventSubscription(request_timeout=)` | `request_timeout_seconds=` |
   | `sonosify.client.DEFAULT_TIMEOUT` | `DEFAULT_TIMEOUT_SECONDS` |
 
 - **`PlayMode` and `TransportState` are no longer re-exported from

@@ -1,14 +1,14 @@
 import asyncio
 import functools
 from collections.abc import AsyncGenerator, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing
 from typing import Self
 
 import httpx2
 
 from .client import DEFAULT_TIMEOUT_SECONDS, SpeakerClient
 from .discovery import _DEFAULT_DISCOVERY_TIMEOUT_SECONDS, discover
-from .events import DEFAULT_SERVICES, EventService, EventSubscription
+from .events import DEFAULT_SERVICES, EventService, SonosEvent
 from .models import SpeakerInfo
 from .topology import SonosSystem
 
@@ -31,7 +31,6 @@ class SonosController:
         self._http: httpx2.AsyncClient | None = None
         self._clients: dict[tuple[str, int], SpeakerClient] = {}
         self._retired_clients: set[SpeakerClient] = set()
-        self._watchers: dict[EventSubscription, asyncio.Task[None]] = {}
 
     async def __aenter__(self) -> Self:
         async with self._lifecycle_lock, self._lock:
@@ -49,7 +48,6 @@ class SonosController:
                 http, self._http = self._http, None
                 clients, self._clients = self._clients, {}
                 retired, self._retired_clients = self._retired_clients, set()
-                watchers, self._watchers = self._watchers, {}
                 discovery, self._discovery_task = self._discovery_task, None
                 self._system = None
             async with AsyncExitStack() as cleanup:
@@ -57,9 +55,6 @@ class SonosController:
                     cleanup.push_async_callback(http.aclose)
                 for client in (*clients.values(), *retired):
                     cleanup.push_async_callback(client.close)
-                for watcher, startup in watchers.items():
-                    cleanup.push_async_callback(watcher.close)
-                    cleanup.push_async_callback(_cancel_task, startup)
                 if discovery is not None:
                     cleanup.push_async_callback(_cancel_task, discovery)
 
@@ -152,7 +147,6 @@ class SonosController:
                 target = self._system.coordinator_for(current)
         return await self._client_for(target, http)
 
-    @asynccontextmanager
     async def watch(
         self,
         room: str | None = None,
@@ -162,28 +156,19 @@ class SonosController:
         callback_host: str | None = None,
         callback_port: int = 0,
         timeout_seconds: int = 300,
-    ) -> AsyncGenerator[EventSubscription]:
+    ) -> AsyncGenerator[SonosEvent]:
         http = self._require_open()
         client = await self.speaker(room, ip=ip)
-        async with self._lock:
-            self._require_session(http)
-            watcher = client.watch(
-                services=services,
-                callback_host=callback_host,
-                callback_port=callback_port,
-                timeout_seconds=timeout_seconds,
-            )
-            startup = asyncio.create_task(watcher.start())
-            self._watchers[watcher] = startup
-        try:
-            await startup
-            yield watcher
-        finally:
-            async with self._lock:
-                owned = self._watchers.pop(watcher, None)
-            if owned is not None:
-                await _cancel_task(owned)
-                await watcher.close()
+        self._require_session(http)
+        events = client.watch(
+            services=services,
+            callback_host=callback_host,
+            callback_port=callback_port,
+            timeout_seconds=timeout_seconds,
+        )
+        async with aclosing(events):
+            async for event in events:
+                yield event
 
     async def play(self, room: str | None = None, *, ip: str | None = None) -> None:
         client = await self.speaker(room, ip=ip)
