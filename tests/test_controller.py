@@ -321,44 +321,6 @@ async def test_controller_closes_clients_on_body_error() -> None:
     assert client.is_closed and client._http.is_closed
 
 
-@pytest.mark.parametrize("close_controller_early", [False, True])
-async def test_watch_closes_subscription_and_preserves_managed_client(
-    monkeypatch: pytest.MonkeyPatch, close_controller_early: bool
-) -> None:
-    class Watcher:
-        started = False
-        closes = 0
-
-        async def start(self) -> None:
-            self.started = True
-
-        async def close(self) -> None:
-            self.closes += 1
-
-    watcher = Watcher()
-    options: dict[str, object] = {}
-
-    def watch(self: object, **kwargs: object) -> Watcher:
-        options.update(kwargs)
-        return watcher
-
-    monkeypatch.setattr(client_module.SpeakerClient, "watch", watch)
-
-    async with SonosController() as sonos:
-        client = await sonos.speaker(ip="192.168.1.10")
-        async with sonos.watch(ip=client.ip, callback_port=1234) as active:
-            assert active is watcher and watcher.started
-            if close_controller_early:
-                await sonos.close()
-                assert watcher.closes == 1 and client.is_closed
-        assert watcher.closes == 1
-        if not close_controller_early:
-            assert await sonos.speaker(ip=client.ip) is client
-            assert not client.is_closed
-    assert client.is_closed
-    assert options["callback_port"] == 1234
-
-
 async def test_room_handles_route_transport_but_keep_volume_clips_and_grouping_local(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -444,33 +406,25 @@ async def test_pending_subscription_does_not_block_lookups_and_is_cancelled_on_c
 ) -> None:
     started, cancelled = asyncio.Event(), asyncio.Event()
 
-    class Watcher:
-        closed = False
+    async def request(
+        client: httpx2.AsyncClient, method: str, url: str, **kwargs: object
+    ) -> httpx2.Response:
+        assert method == "SUBSCRIBE"
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+        raise AssertionError("subscription never started")
 
-        async def start(self) -> None:
-            started.set()
-            try:
-                await asyncio.Event().wait()
-            finally:
-                cancelled.set()
-
-        async def close(self) -> None:
-            self.closed = True
-
-    watcher = Watcher()
-    monkeypatch.setattr(
-        client_module.SpeakerClient, "watch", lambda self, **kwargs: watcher
-    )
-
-    async def subscribe(sonos: SonosController) -> None:
-        async with sonos.watch(ip="192.168.1.10"):
-            raise AssertionError("subscription never started")
+    monkeypatch.setattr(httpx2.AsyncClient, "request", request)
 
     async with SonosController() as sonos:
-        pending = asyncio.create_task(subscribe(sonos))
+        events = sonos.watch(ip="192.168.1.10", callback_host="127.0.0.1")
+        pending = asyncio.create_task(anext(events))
         await asyncio.wait_for(started.wait(), timeout=1)
         direct = await asyncio.wait_for(sonos.speaker(ip="192.168.1.20"), timeout=1)
         assert not direct.is_closed
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(pending, timeout=1)
-    assert cancelled.is_set() and watcher.closed
+    assert cancelled.is_set()

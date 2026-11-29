@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import Sequence
 from typing import Self
 from xml.etree import ElementTree
 
@@ -14,7 +14,6 @@ from ..parsing import _int_or_none, _parse_headers
 from .models import SonosEvent, SubscriptionLost, SubscriptionRestored
 from .parsing import parse_notify_event
 from .registry import event_path
-from .router import EventHandler, EventRouter
 from .services import DEFAULT_SERVICES, EventService, require_service
 
 logger = logging.getLogger("sonosify.events")
@@ -24,7 +23,7 @@ _RETRY_INTERVAL_SECONDS = 5.0
 _MAX_RETRY_INTERVAL_SECONDS = 60.0
 
 
-class EventSubscription:
+class _EventSubscription:
     def __init__(
         self,
         ip: str,
@@ -44,39 +43,14 @@ class EventSubscription:
         self._timeout_seconds = timeout_seconds
         self._http = httpx2.AsyncClient(timeout=request_timeout_seconds)
         self._events: asyncio.Queue[SonosEvent] = asyncio.Queue()
-        self._router = EventRouter()
         self._server: asyncio.AbstractServer | None = None
+        self._startup: asyncio.Task[None] | None = None
         self._renewals: asyncio.Task[None] | None = None
+        self._cleanup: asyncio.Task[None] | None = None
         self._subscriptions: dict[EventService, str] = {}
         self._callback_urls: dict[EventService, str] = {}
         self._callback_paths: dict[str, EventService] = {}
         self._failures: dict[EventService, Exception] = {}
-
-    @property
-    def ip(self) -> str:
-        return self._ip
-
-    @property
-    def port(self) -> int:
-        return self._port
-
-    @property
-    def services(self) -> tuple[EventService, ...]:
-        """Every requested service; see `subscribed_services` for the live ones."""
-        return self._services
-
-    @property
-    def subscribed_services(self) -> tuple[EventService, ...]:
-        return tuple(self._subscriptions)
-
-    @property
-    def connected(self) -> bool:
-        """False from the first failed renewal until the player answers again."""
-        return self._server is not None and not self._failures
-
-    @property
-    def failing_services(self) -> tuple[EventService, ...]:
-        return tuple(self._failures)
 
     async def __aenter__(self) -> Self:
         await self.start()
@@ -85,92 +59,73 @@ class EventSubscription:
     async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
         await self.close()
 
-    @property
-    def callback_host(self) -> str | None:
-        return self._callback_host
-
-    @property
-    def callback_port(self) -> int:
-        return self._callback_port
-
-    @property
-    def timeout_seconds(self) -> int:
-        return self._timeout_seconds
-
-    def __aiter__(self) -> AsyncIterator[SonosEvent]:
+    def __aiter__(self) -> Self:
         return self
 
     async def __anext__(self) -> SonosEvent:
-        return await self.next_event()
-
-    def on[E: SonosEvent](
-        self, *events: type[E]
-    ) -> Callable[[EventHandler[E]], EventHandler[E]]:
-        """Register a handler with `run()`; see `EventRouter.on`."""
-        return self._router.on(*events)
-
-    async def run(self) -> None:
-        """Subscribe and feed every incoming event to the registered handlers."""
-        await self.start()
-        async for event in self:
-            await self._router.dispatch(event)
+        try:
+            return await self._events.get()
+        except asyncio.QueueShutDown:
+            raise StopAsyncIteration from None
 
     async def start(self) -> None:
-        if self._server is not None:
-            return
-
+        if self._startup is None:
+            self._startup = asyncio.create_task(self._start())
         try:
-            callback_host = self._callback_host or await asyncio.to_thread(
-                _local_ip_for, self._ip
-            )
-            self._server = await asyncio.start_server(
-                self._handle_connection, callback_host, self._callback_port
-            )
-            host, port, *_ = self._server.sockets[0].getsockname()
-
-            # No player implements every service — a soundbar-only service such as
-            # HTControl answers SUBSCRIBE with 503 on a speaker. Skip those instead
-            # of failing the whole subscription.
-            rejected: httpx2.HTTPError | None = None
-            for service in self._services:
-                callback_path = f"/sonosify/{service}/{uuid.uuid4().hex}"
-                self._callback_paths[callback_path] = service
-                self._callback_urls[service] = f"http://{host}:{port}{callback_path}"
-                try:
-                    self._subscriptions[service] = await self._subscribe(service)
-                except httpx2.HTTPError as exc:
-                    rejected = exc
-                    del self._callback_paths[callback_path]
-                    del self._callback_urls[service]
-
-            if not self._subscriptions:
-                raise SubscriptionError(
-                    f"{self._ip} accepted no event subscription",
-                    services=self._services,
-                ) from rejected
-
-            self._renewals = asyncio.create_task(self._renew_forever())
+            await asyncio.shield(self._startup)
         except BaseException:
+            # Roll back SUBSCRIBE requests already accepted before startup failed.
             await self.close()
             raise
 
-    async def next_event(self, *, timeout_seconds: float | None = None) -> SonosEvent:
-        async with asyncio.timeout(timeout_seconds):
-            return await self._events.get()
-
-    async def events(
-        self, *, timeout_seconds: float | None = None
-    ) -> AsyncIterator[SonosEvent]:
-        while True:
-            yield await self.next_event(timeout_seconds=timeout_seconds)
-
     async def close(self) -> None:
+        # The generator and its client can close the subscription concurrently.
+        if self._cleanup is None:
+            self._cleanup = asyncio.create_task(self._close())
+        await asyncio.shield(self._cleanup)
+
+    async def _start(self) -> None:
+        callback_host = self._callback_host or await asyncio.to_thread(
+            _local_ip_for, self._ip
+        )
+        self._server = await asyncio.start_server(
+            self._handle_connection, callback_host, self._callback_port
+        )
+        host, port, *_ = self._server.sockets[0].getsockname()
+
+        # HTControl, for example, returns 503 on players without a home theater input.
+        rejected: httpx2.HTTPError | None = None
+        for service in self._services:
+            callback_path = f"/sonosify/{service}/{uuid.uuid4().hex}"
+            self._callback_paths[callback_path] = service
+            self._callback_urls[service] = f"http://{host}:{port}{callback_path}"
+            try:
+                self._subscriptions[service] = await self._subscribe(service)
+            except httpx2.HTTPError as exc:
+                rejected = exc
+                del self._callback_paths[callback_path]
+                del self._callback_urls[service]
+
+        if not self._subscriptions:
+            raise SubscriptionError(
+                f"{self._ip} accepted no event subscription",
+                services=self._services,
+            ) from rejected
+
+        self._renewals = asyncio.create_task(self._renew_forever())
+
+    async def _close(self) -> None:
+        if self._startup is not None:
+            self._startup.cancel()
+            await asyncio.gather(self._startup, return_exceptions=True)
+
         if self._renewals is not None:
             self._renewals.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._renewals
             self._renewals = None
 
+        self._events.shutdown(immediate=True)
         for service, sid in list(self._subscriptions.items()):
             with contextlib.suppress(httpx2.HTTPError):
                 await self._unsubscribe(service, sid)
@@ -219,7 +174,7 @@ class EventSubscription:
             # A player that does not get its 200 back re-sends and eventually
             # drops the subscription, so acknowledge even unusable payloads.
             try:
-                await self._events.put(
+                self._events.put_nowait(
                     parse_notify_event(
                         body,
                         service=self._callback_paths.get(path, "unknown"),
@@ -227,6 +182,8 @@ class EventSubscription:
                         sequence=_int_or_none(headers.get("seq")),
                     )
                 )
+            except asyncio.QueueShutDown:
+                pass
             except (ElementTree.ParseError, ValueError) as error:
                 logger.warning("unusable NOTIFY on %s: %r", path, error)
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")

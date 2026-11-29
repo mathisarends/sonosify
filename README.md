@@ -135,7 +135,7 @@ SonosController(
 | `await discover()` | `SonosSystem` | Refreshes discovery and caches the resulting topology |
 | `await speakers()` | `tuple[SpeakerClient, ...]` | Returns the same managed clients as individual room lookups, in discovery order |
 | `await speaker(room=None, *, ip=None)` | `SpeakerClient` | Resolves and reuses a managed client. Discovers on first named lookup; `ip` skips discovery. Pass either a room or an IP. The handle always represents the selected room. Transport, queue, and group-volume commands automatically use its group coordinator |
-| `watch(room=None, *, ip=None, services=..., callback_host=None, callback_port=0, timeout_seconds=300)` | async context manager → `EventSubscription` | Subscribes to live UPnP events for one speaker (see [Live events](#live-events)) |
+| `watch(room=None, *, ip=None, services=..., callback_host=None, callback_port=0, timeout_seconds=300)` | `AsyncGenerator[SonosEvent]` | Streams live UPnP events for one speaker (see [Live events](#live-events)) |
 | `await play(room=None, *, ip=None)` | `None` | Plays through a managed client, reusing its connections |
 | `await pause(room=None, *, ip=None)` | `None` | Pauses through a managed client |
 | `await stop(room=None, *, ip=None)` | `None` | Stops through a managed client |
@@ -161,8 +161,7 @@ async with SonosController() as sonos:
 
 Keep managed speaker handles inside the controller context. They close when
 it exits and reject further commands. A controller can be opened again with a
-fresh topology and connections. `watch()` still has its own subscription
-context; leaving it keeps the managed speaker's connections available.
+fresh topology and connections.
 
 **Migrating from the previous API:** rename `await sonos.client(...)` to
 `await sonos.speaker(...)`, move `async with` to the controller, and remove the
@@ -536,13 +535,10 @@ uv run python examples/realtime_pcm_clip.py speech.pcm --ip 192.168.1.20 --volum
 
 ### Live events
 
-Live updates use Sonos UPnP event subscriptions. `EventSubscription` starts a
-local HTTP callback server, subscribes the speaker to it, and yields parsed
-events — your OS firewall may ask whether Python can accept incoming
+Live updates use Sonos UPnP event subscriptions. When iteration starts,
+`watch()` opens a local HTTP callback server to receive events from the
+speaker. Your OS firewall may ask whether Python can accept incoming
 connections.
-
-Register handlers with `on()` and let `run()` do the dispatching. Handlers are
-selected by event class, may be sync or async, and run in registration order:
 
 ```python
 import asyncio
@@ -551,90 +547,56 @@ from sonosify import AVTransportEvent, RenderingControlEvent, SonosController
 
 
 async def main():
-    async with (
-        SonosController() as sonos,
-        sonos.watch("Kitchen") as watcher,
-    ):
-
-        @watcher.on(AVTransportEvent)
-        def transport(event):
-            print(event.transport_state, event.track.title if event.track else "")
-
-        @watcher.on(RenderingControlEvent)
-        async def rendering(event):
-            print(event.volume, event.muted)
-
-        await watcher.run()
+    async with SonosController() as sonos:
+        async for event in sonos.watch("Kitchen"):
+            match event:
+                case AVTransportEvent(transport_state=state, track=track):
+                    print(state, track.title if track else "")
+                case RenderingControlEvent(volume=volume, muted=muted):
+                    print(volume, muted)
 
 
 asyncio.run(main())
 ```
 
-`@watcher.on(A, B)` registers one handler for several event classes, and
-`@watcher.on()` receives everything. The iterator form still works if you prefer
-`match` over handlers:
+`SpeakerClient.watch()` streams events from the client’s speaker. Closing the
+controller or client also closes its active subscriptions. To unsubscribe
+immediately on `break` while keeping the controller or client open, use
+`contextlib.aclosing()` around the generator.
 
 ```python
-async for event in watcher:
+from contextlib import aclosing
+
+async with aclosing(sonos.watch("Kitchen")) as events:
+    async for event in events:
+        if isinstance(event, AVTransportEvent):
+            print(event.transport_state)
+            break
+```
+
+#### Renewal and recovery
+
+Subscriptions renew automatically every half of `timeout_seconds`, with a
+minimum interval of 15 seconds. If renewal fails, the stream yields
+`SubscriptionLost` with the affected services and retries with a 5 to 60 second
+backoff. It yields `SubscriptionRestored` once all services are renewing again.
+Re-read any state you need after recovery, since events sent during the outage
+are lost.
+
+```python
+from sonosify import SubscriptionLost, SubscriptionRestored
+
+async for event in sonos.watch("Kitchen"):
     match event:
-        case AVTransportEvent(transport_state=state):
-            print(state)
+        case SubscriptionLost(affected_services=services, error=error):
+            print("lost", services, error)
+        case SubscriptionRestored(affected_services=services):
+            print("restored", services)
 ```
 
-`SonosController.watch()` manages the subscription within the open controller.
-`SpeakerClient.watch()` returns a caller-owned `EventSubscription`; use its own
-`async with` block to unsubscribe and release the callback server.
-
-| Member | Description |
-| --- | --- |
-| `async with subscription` | Starts the callback server and subscribes; unsubscribes and shuts down on exit |
-| `@subscription.on(*event_types)` | Registers a handler; no arguments means every event |
-| `await run()` | Starts if needed, then dispatches every incoming event to the handlers, indefinitely |
-| `async for event in subscription` | Yields events as they arrive, indefinitely |
-| `await next_event(*, timeout_seconds=None)` | Single event, optionally bounded by a timeout (raises `TimeoutError`) |
-| `events(*, timeout_seconds=None)` | Async iterator form of `next_event()` |
-| `await start()` / `await close()` | Manual lifecycle, if you are not using `async with` |
-| `services` / `subscribed_services` | The services you asked for, and the ones the player actually accepted |
-| `connected` / `failing_services` | Whether every subscription is currently being renewed, and which ones are not |
-
-Subscriptions are renewed automatically at half their `timeout_seconds`, so a
-watcher keeps running past the player's subscription lifetime.
-
-#### Staying up
-
-A watcher is meant to run for as long as your process does, so nothing short of
-cancellation ends it:
-
-- A handler that raises is logged to the `sonosify.events` logger; the remaining
-  handlers still see the event and dispatch continues.
-- A failed renewal — speaker rebooting, Wi-Fi gone, cable pulled — does not end
-  the renewal loop. It retries with a 5 s to 60 s backoff until the player
-  answers again, then re-subscribes and returns to the normal half-life rhythm.
-- UPnP has no disconnect notification, so the subscription raises none either:
-  it emits `SubscriptionLost` once per outage and `SubscriptionRestored` when
-  every service is renewing again. Both are ordinary events, so handle them like
-  any other. Events emitted while the player was unreachable are gone for good;
-  treat `SubscriptionRestored` as a cue to re-read the state you care about.
-
-```python
-@watcher.on(SubscriptionLost)
-def dropped(event: SubscriptionLost) -> None:
-    print("lost", event.affected_services, event.error)
-
-@watcher.on(SubscriptionRestored)
-async def back(event: SubscriptionRestored) -> None:
-    kitchen = await sonos.speaker("Kitchen")
-    print("back", await kitchen.now_playing())
-```
-
-An outage is noticed on the next renewal, so within half of `timeout_seconds`
-(150 s by default). Pass a smaller `timeout_seconds` if you need to hear about
-it sooner.
-
-No player implements every service — a speaker answers `SUBSCRIBE` on the
-soundbar-only `HTControl` with `503`. Those services are skipped and listed in
-`subscribed_services`; only if the player accepts nothing at all does `start()`
-raise `SubscriptionError`. That makes `services=ALL_SERVICES` safe on any model.
+Players can reject services they lack, such as `HTControl` on speakers without
+a home theater input. The stream skips rejected services and raises
+`SubscriptionError` if the player accepts none of the requested services.
 
 #### Event types
 
@@ -664,10 +626,10 @@ because a NOTIFY only carries the variables that actually changed.
 | `SERVER_CONNECTION_MANAGER` | `ServerConnectionManagerEvent` | same three, for the MediaServer side |
 | — | `UnknownSonosEvent` | Fallback for a service this library does not model |
 
-`SonosEvent` is the base class of all of them, so `@watcher.on(SonosEvent)`
-matches everything and `event.values` is always available. `DEFAULT_SERVICES`
-subscribes to `AV_TRANSPORT` and `RENDERING_CONTROL`; pass `ALL_SERVICES` to
-`watch(services=...)` for the full set. `TransportState` enumerates `PLAYING`,
+`SonosEvent` is the base class of all events and exposes `event.values`.
+`DEFAULT_SERVICES` subscribes to `AV_TRANSPORT` and `RENDERING_CONTROL`.
+Pass `ALL_SERVICES` to `watch(services=...)` for the full set.
+`TransportState` enumerates `PLAYING`,
 `PAUSED_PLAYBACK`, `STOPPED`, `TRANSITIONING`, and the remaining UPnP states;
 `PlayMode` enumerates `NORMAL`, `SHUFFLE`, `REPEAT_ALL`, and the rest.
 

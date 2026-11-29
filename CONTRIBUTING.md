@@ -111,7 +111,7 @@ uv run pytest
 - `sonosify/playback.py` — internal shuffle/repeat mapping
 - `sonosify/clip/` — audio clips: models and options, `player.py` for playback,
   `media.py` for hosted and streamed audio, `server.py` and `websocket.py` for I/O
-- `sonosify/events/` — event models, services, parsing, routing, and subscriptions
+- `sonosify/events/` — event models, services, parsing, and subscriptions
 - `examples/` — small runnable scripts demonstrating the core API
 - `tests/` — the test suite
 

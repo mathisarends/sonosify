@@ -18,7 +18,6 @@ from sonosify import (
     ClipPriority,
     ClipStatus,
     ClipType,
-    EventSubscription,
     Favorite,
     LocalAPIError,
     NetworkError,
@@ -1044,17 +1043,6 @@ async def test_join_strips_uuid_prefix_from_string_source(
     assert recorder.calls[0][3]["CurrentURI"] == "x-rincon:RINCON_OTHER"
 
 
-def test_watch_returns_configured_event_subscription() -> None:
-    client = SpeakerClient("192.168.1.10", port=1401)
-
-    subscription = client.watch(timeout_seconds=60)
-
-    assert isinstance(subscription, EventSubscription)
-    assert subscription.ip == "192.168.1.10"
-    assert subscription.port == 1401
-    assert subscription.timeout_seconds == 60
-
-
 async def test_get_zone_group_state_and_room_name(recorder: _RecordingSoap) -> None:
     recorder._responses["GetZoneGroupState"] = {"ZoneGroupState": "<state/>"}
     recorder._responses["GetZoneAttributes"] = {"CurrentZoneName": "Kitchen"}
@@ -1242,7 +1230,7 @@ async def test_closed_client_rejects_further_use(operation: str) -> None:
             case "clip":
                 await client.play_audio_clip(options=_CLIP_OPTIONS)
             case "watch":
-                client.watch()
+                await anext(client.watch())
             case "context":
                 async with client:
                     pass

@@ -11,11 +11,14 @@ import sonosify.events.subscription as subscription_module
 from sonosify import (
     AVTransportEvent,
     EventService,
-    EventSubscription,
-    SonosEvent,
+    SonosController,
+    SpeakerClient,
     SubscriptionError,
     SubscriptionLost,
     SubscriptionRestored,
+)
+from sonosify.events.subscription import (
+    _EventSubscription,  # smelt: ignore[TST002] -- exercise the UPnP subscription protocol directly
 )
 
 
@@ -109,7 +112,7 @@ def fast_renewals(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_start_subscribes_to_each_configured_service(
     fake_http: _FakeHttpClient,
 ) -> None:
-    subscription = EventSubscription(
+    subscription = _EventSubscription(
         "192.168.1.10", services=(EventService.AV_TRANSPORT,)
     )
     await subscription.start()
@@ -125,7 +128,7 @@ async def test_start_subscribes_to_each_configured_service(
 
 
 async def test_start_is_idempotent(fake_http: _FakeHttpClient) -> None:
-    subscription = EventSubscription(
+    subscription = _EventSubscription(
         "192.168.1.10", services=(EventService.AV_TRANSPORT,)
     )
     await subscription.start()
@@ -137,7 +140,7 @@ async def test_start_is_idempotent(fake_http: _FakeHttpClient) -> None:
 
 
 async def test_close_unsubscribes_all_services(fake_http: _FakeHttpClient) -> None:
-    subscription = EventSubscription(
+    subscription = _EventSubscription(
         "192.168.1.10",
         services=(EventService.AV_TRANSPORT, EventService.RENDERING_CONTROL),
     )
@@ -163,27 +166,18 @@ async def test_callback_server_rejects_non_notify_methods(
         await writer.wait_closed()
         return response
 
-    subscription = EventSubscription(
+    subscription = _EventSubscription(
         "192.168.1.10",
         services=(EventService.AV_TRANSPORT,),
         callback_host="127.0.0.1",
     )
     await subscription.start()
-    assert subscription.callback_host == "127.0.0.1"
     try:
         response = await send_get()
     finally:
         await subscription.close()
 
     assert response.startswith(b"HTTP/1.1 405 Method Not Allowed")
-
-
-def test_callback_port_exposes_the_requested_port() -> None:
-    subscription = EventSubscription(
-        "192.168.1.10", services=(EventService.AV_TRANSPORT,), callback_port=12345
-    )
-
-    assert subscription.callback_port == 12345
 
 
 async def test_notify_request_is_parsed_and_queued(fake_http: _FakeHttpClient) -> None:
@@ -198,13 +192,13 @@ async def test_notify_request_is_parsed_and_queued(fake_http: _FakeHttpClient) -
         b"</e:propertyset>"
     )
 
-    subscription = EventSubscription(
+    subscription = _EventSubscription(
         "192.168.1.10", services=(EventService.AV_TRANSPORT,)
     )
     await subscription.start()
     try:
         await fake_http.notify(body)
-        event = await subscription.next_event(timeout_seconds=2)
+        event = await asyncio.wait_for(anext(subscription), timeout=2)
     finally:
         await subscription.close()
 
@@ -212,41 +206,62 @@ async def test_notify_request_is_parsed_and_queued(fake_http: _FakeHttpClient) -
     assert event.transport_state.value == "PLAYING"
 
 
-async def test_events_iterator_yields_queued_events(fake_http: _FakeHttpClient) -> None:
-    body = (
-        b'<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">'
-        b"<e:property><ZoneName>Kitchen</ZoneName></e:property>"
-        b"</e:propertyset>"
-    )
-
-    async def run() -> object:
-        subscription = EventSubscription(
-            "192.168.1.10", services=(EventService.AV_TRANSPORT,)
-        )
-        await subscription.start()
-        try:
-            await fake_http.notify(body)
-            async for event in subscription.events(timeout_seconds=2):
-                return event
-        finally:
-            await subscription.close()
-        raise AssertionError("no event received")
-
-    event = await run()
-
-    assert event.values == {"ZoneName": "Kitchen"}
-
-
-async def test_async_context_manager_starts_and_closes(
-    fake_http: _FakeHttpClient,
+@pytest.mark.parametrize("use_controller", [False, True], ids=["client", "controller"])
+@pytest.mark.parametrize("stop", ["generator", "owner", "cancel"])
+async def test_watch_yields_events_and_unsubscribes(
+    fake_http: _FakeHttpClient, use_controller: bool, stop: str
 ) -> None:
-    async with EventSubscription(
-        "192.168.1.10", services=(EventService.AV_TRANSPORT,)
-    ) as subscription:
-        connected = subscription.connected
+    if use_controller:
+        owner = SonosController()
+        events = owner.watch(
+            ip="192.168.1.10",
+            services=(EventService.AV_TRANSPORT,),
+            callback_host="127.0.0.1",
+            timeout_seconds=60,
+        )
+    else:
+        owner = SpeakerClient("192.168.1.10", port=1401)
+        events = owner.watch(
+            services=(EventService.AV_TRANSPORT,),
+            callback_host="127.0.0.1",
+            timeout_seconds=60,
+        )
 
-    assert connected
-    assert not subscription.connected
+    async with owner, contextlib.aclosing(events):
+        assert fake_http.requests == []
+        first = asyncio.create_task(anext(events))
+        await _until(lambda: bool(fake_http.requests))
+        _, url, headers = fake_http.requests[0]
+        speaker_port = 1400 if use_controller else 1401
+        assert (
+            url == f"http://192.168.1.10:{speaker_port}/MediaRenderer/AVTransport/Event"
+        )
+        assert headers["TIMEOUT"] == "Second-60"
+        await fake_http.notify(_zone_name_body("Kitchen"))
+        event = await asyncio.wait_for(first, timeout=2)
+        assert isinstance(event, AVTransportEvent)
+        assert event.values == {"ZoneName": "Kitchen"}
+
+        if stop == "generator":
+            await events.aclose()
+        else:
+            pending = asyncio.create_task(anext(events))
+            await asyncio.sleep(0)
+            assert not pending.done()
+            if stop == "owner":
+                await owner.close()
+                with pytest.raises(StopAsyncIteration):
+                    await asyncio.wait_for(pending, timeout=2)
+            else:
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(pending, timeout=2)
+
+        assert [method for method, _, _ in fake_http.requests] == [
+            "SUBSCRIBE",
+            "UNSUBSCRIBE",
+        ]
+
     assert fake_http.closed
 
 
@@ -254,26 +269,9 @@ def test_unknown_service_is_rejected_before_any_request(
     fake_http: _FakeHttpClient,
 ) -> None:
     with pytest.raises(ValueError, match="unsupported event service"):
-        EventSubscription("192.168.1.10", services=("nonexistent",))
+        _EventSubscription("192.168.1.10", services=("nonexistent",))
 
     assert fake_http.requests == []
-
-
-async def test_services_the_player_does_not_implement_are_skipped(
-    fake_http: _FakeHttpClient,
-) -> None:
-    fake_http.unimplemented = {"/HTControl/Event"}
-
-    async with EventSubscription(
-        "192.168.1.10",
-        services=(EventService.HT_CONTROL, EventService.AV_TRANSPORT),
-    ) as subscription:
-        assert subscription.services == (
-            EventService.HT_CONTROL,
-            EventService.AV_TRANSPORT,
-        )
-        result = subscription.subscribed_services
-    assert result == (EventService.AV_TRANSPORT,)
 
 
 async def test_start_fails_when_no_service_accepts_the_subscription(
@@ -282,7 +280,7 @@ async def test_start_fails_when_no_service_accepts_the_subscription(
     fake_http.unimplemented = {"/HTControl/Event"}
 
     async def run() -> None:
-        async with EventSubscription(
+        async with _EventSubscription(
             "192.168.1.10", services=(EventService.HT_CONTROL,)
         ):
             pass
@@ -300,7 +298,7 @@ async def test_skipped_service_is_not_renewed(
     monkeypatch.setattr(subscription_module, "_MIN_RENEW_INTERVAL_SECONDS", 0.01)
     fake_http.unimplemented = {"/HTControl/Event"}
 
-    async with EventSubscription(
+    async with _EventSubscription(
         "192.168.1.10",
         services=(EventService.HT_CONTROL, EventService.AV_TRANSPORT),
         timeout_seconds=0,
@@ -311,47 +309,12 @@ async def test_skipped_service_is_not_renewed(
     assert renewed == {"http://192.168.1.10:1400/MediaRenderer/AVTransport/Event"}
 
 
-async def test_run_dispatches_events_to_registered_handlers(
-    fake_http: _FakeHttpClient,
-) -> None:
-    body = (
-        b'<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">'
-        b"<e:property><LastChange>"
-        b"&lt;Event xmlns=&quot;urn:schemas-upnp-org:metadata-1-0/AVT/&quot;&gt;"
-        b"&lt;InstanceID val=&quot;0&quot;&gt;"
-        b"&lt;TransportState val=&quot;PLAYING&quot;/&gt;"
-        b"&lt;/InstanceID&gt;&lt;/Event&gt;"
-        b"</LastChange></e:property>"
-        b"</e:propertyset>"
-    )
-
-    seen: list[AVTransportEvent] = []
-    received = asyncio.Event()
-    async with EventSubscription(
-        "192.168.1.10", services=(EventService.AV_TRANSPORT,)
-    ) as subscription:
-
-        @subscription.on(AVTransportEvent)
-        def collect(event: AVTransportEvent) -> None:
-            seen.append(event)
-            received.set()
-
-        dispatcher = asyncio.create_task(subscription.run())
-        await fake_http.notify(body)
-        await asyncio.wait_for(received.wait(), timeout=2)
-        dispatcher.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.wait_for(dispatcher, timeout=2)
-
-    assert [event.transport_state for event in seen] == ["PLAYING"]
-
-
 async def test_subscriptions_are_renewed_before_they_lapse(
     fake_http: _FakeHttpClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(subscription_module, "_MIN_RENEW_INTERVAL_SECONDS", 0.01)
 
-    async with EventSubscription(
+    async with _EventSubscription(
         "192.168.1.10", services=(EventService.AV_TRANSPORT,), timeout_seconds=0
     ):
         await _until(lambda: bool(fake_http.renewals))
@@ -368,7 +331,7 @@ async def test_rejected_renewal_falls_back_to_a_fresh_subscription(
     monkeypatch.setattr(subscription_module, "_MIN_RENEW_INTERVAL_SECONDS", 0.01)
     fake_http.renew_status = 412
 
-    async with EventSubscription(
+    async with _EventSubscription(
         "192.168.1.10", services=(EventService.AV_TRANSPORT,), timeout_seconds=0
     ):
         await _until(lambda: bool(fake_http.renewals))
@@ -383,23 +346,24 @@ async def test_renewal_loop_survives_transport_errors_and_recovers(
 ) -> None:
     """A speaker that drops off the network must be picked up again."""
 
-    async with EventSubscription(
+    async with _EventSubscription(
         "192.168.1.10", services=(EventService.AV_TRANSPORT,), timeout_seconds=0
     ) as subscription:
         await _until(lambda: bool(fake_http.renewals))
         fake_http.failure = httpx2.ConnectError("network is unreachable")
-        await _until(lambda: not subscription.connected)
-        lost = subscription.failing_services
+        lost = await asyncio.wait_for(anext(subscription), timeout=2)
 
         attempts = len(fake_http.renewals)
         await _until(lambda: len(fake_http.renewals) > attempts + 2)
 
         fake_http.failure = None
-        await _until(lambda: subscription.connected)
-        recovered = subscription.failing_services
+        restored = await asyncio.wait_for(anext(subscription), timeout=2)
 
-    assert lost == (EventService.AV_TRANSPORT,)
-    assert recovered == ()
+    assert isinstance(lost, SubscriptionLost)
+    assert lost.affected_services == (EventService.AV_TRANSPORT,)
+    assert "network is unreachable" in lost.error
+    assert isinstance(restored, SubscriptionRestored)
+    assert restored.affected_services == (EventService.AV_TRANSPORT,)
 
 
 async def test_renewal_loop_survives_unexpected_errors(
@@ -407,98 +371,36 @@ async def test_renewal_loop_survives_unexpected_errors(
 ) -> None:
     """Anything but cancellation: a dead task means a silent process forever."""
 
-    async with EventSubscription(
+    async with _EventSubscription(
         "192.168.1.10", services=(EventService.AV_TRANSPORT,), timeout_seconds=0
     ) as subscription:
         fake_http.failure = RuntimeError("something nobody expected")
-        await _until(lambda: not subscription.connected)
+        lost = await asyncio.wait_for(anext(subscription), timeout=2)
         attempts = len(fake_http.renewals)
         await _until(lambda: len(fake_http.renewals) > attempts + 2)
         fake_http.failure = None
-        await _until(lambda: subscription.connected)
+        restored = await asyncio.wait_for(anext(subscription), timeout=2)
         attempts = len(fake_http.renewals)
         await _until(lambda: len(fake_http.renewals) > attempts)
-        connected = subscription.connected
-
-    assert connected
-
-
-async def test_connection_loss_and_recovery_are_delivered_as_events(
-    fake_http: _FakeHttpClient, fast_renewals: None
-) -> None:
-    seen: list[SonosEvent] = []
-    async with EventSubscription(
-        "192.168.1.10", services=(EventService.AV_TRANSPORT,), timeout_seconds=0
-    ) as subscription:
-
-        @subscription.on(SubscriptionLost, SubscriptionRestored)
-        def collect(event: SonosEvent) -> None:
-            seen.append(event)
-
-        dispatcher = asyncio.create_task(subscription.run())
-        fake_http.failure = httpx2.ConnectError("network is unreachable")
-        await _until(lambda: bool(seen))
-        fake_http.failure = None
-        await _until(lambda: len(seen) > 1)
-        dispatcher.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.wait_for(dispatcher, timeout=2)
-    lost, restored, *rest = seen
 
     assert isinstance(lost, SubscriptionLost)
-    assert lost.affected_services == (EventService.AV_TRANSPORT,)
-    assert "network is unreachable" in lost.error
     assert isinstance(restored, SubscriptionRestored)
-    assert restored.affected_services == (EventService.AV_TRANSPORT,)
-    assert rest == []
 
 
 async def test_connection_loss_is_reported_once_per_outage(
     fake_http: _FakeHttpClient, fast_renewals: None
 ) -> None:
-    async with EventSubscription(
+    async with _EventSubscription(
         "192.168.1.10", services=(EventService.AV_TRANSPORT,), timeout_seconds=0
     ) as subscription:
         fake_http.failure = httpx2.ConnectError("network is unreachable")
-        await _until(lambda: not subscription.connected)
+        first = await asyncio.wait_for(anext(subscription), timeout=2)
         attempts = len(fake_http.renewals)
         await _until(lambda: len(fake_http.renewals) > attempts + 3)
-        first = await subscription.next_event(timeout_seconds=2)
         with pytest.raises(TimeoutError):
-            await subscription.next_event(timeout_seconds=0.05)
+            await asyncio.wait_for(anext(subscription), timeout=0.05)
 
     assert isinstance(first, SubscriptionLost)
-
-
-async def test_failing_handler_does_not_end_the_dispatch_loop(
-    fake_http: _FakeHttpClient,
-) -> None:
-    seen: list[str] = []
-    received = asyncio.Event()
-    async with EventSubscription(
-        "192.168.1.10", services=(EventService.AV_TRANSPORT,)
-    ) as subscription:
-
-        @subscription.on()
-        def broken(event: SonosEvent) -> None:
-            raise RuntimeError("boom")
-
-        @subscription.on()
-        def collect(event: SonosEvent) -> None:
-            seen.append(event.values.get("ZoneName", ""))
-            received.set()
-
-        dispatcher = asyncio.create_task(subscription.run())
-        for room in ("Kitchen", "Bedroom"):
-            received.clear()
-            await fake_http.notify(_zone_name_body(room))
-            await asyncio.wait_for(received.wait(), timeout=2)
-        assert not dispatcher.done()
-        dispatcher.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.wait_for(dispatcher, timeout=2)
-
-    assert seen == ["Kitchen", "Bedroom"]
 
 
 async def test_callback_server_survives_a_broken_request(
@@ -516,12 +418,12 @@ async def test_callback_server_survives_a_broken_request(
         with contextlib.suppress(OSError):
             await writer.wait_closed()
 
-    async with EventSubscription(
+    async with _EventSubscription(
         "192.168.1.10", services=(EventService.AV_TRANSPORT,)
     ) as subscription:
         await send_broken()
         await fake_http.notify(_zone_name_body("Kitchen"))
-        event = await subscription.next_event(timeout_seconds=2)
+        event = await asyncio.wait_for(anext(subscription), timeout=2)
 
     assert event.values == {"ZoneName": "Kitchen"}
 
@@ -529,12 +431,12 @@ async def test_callback_server_survives_a_broken_request(
 async def test_unparsable_notify_is_acknowledged_and_skipped(
     fake_http: _FakeHttpClient,
 ) -> None:
-    async with EventSubscription(
+    async with _EventSubscription(
         "192.168.1.10", services=(EventService.AV_TRANSPORT,)
     ) as subscription:
         response = await fake_http.notify(b"<not really xml")
         await fake_http.notify(_zone_name_body("Kitchen"))
-        event = await subscription.next_event(timeout_seconds=2)
+        event = await asyncio.wait_for(anext(subscription), timeout=2)
 
     assert response.startswith(b"HTTP/1.1 200 OK")
     assert event.values == {"ZoneName": "Kitchen"}
@@ -571,7 +473,7 @@ async def test_interrupted_start_cleans_up_partial_subscriptions(
             await asyncio.Event().wait()
 
     fake_http.before_subscribe = interrupt
-    subscription = EventSubscription(
+    subscription = _EventSubscription(
         "192.168.1.10",
         services=(EventService.AV_TRANSPORT, EventService.RENDERING_CONTROL),
     )
@@ -585,8 +487,6 @@ async def test_interrupted_start_cleans_up_partial_subscriptions(
         await asyncio.wait_for(startup, timeout=1.0)
 
     assert cancel_start or error.value is startup_error
-    assert not subscription.connected
-    assert subscription.subscribed_services == ()
     assert fake_http.closed
     unsubscribed = [
         url for method, url, _ in fake_http.requests if method == "UNSUBSCRIBE"
@@ -604,8 +504,7 @@ async def test_callback_server_start_failure_closes_http_client(
 
     monkeypatch.setattr(subscription_module.asyncio, "start_server", fail_to_bind)
 
-    subscription = EventSubscription("192.168.1.10", callback_host="127.0.0.1")
+    subscription = _EventSubscription("192.168.1.10", callback_host="127.0.0.1")
     with pytest.raises(OSError, match="address already in use"):
         await subscription.start()
     assert fake_http.closed
-    assert not subscription.connected
