@@ -93,6 +93,8 @@ API, and every break is listed here with its migration.
 
 ### Added
 
+- GitHub Releases can publish verified wheels and source distributions to PyPI
+  with Trusted Publishing and build attestations.
 - `AudioClipOptions` and `ClipContentType`. `content_type` still accepts the plain
   strings `"audio/wav"` and `"audio/mpeg"`.
 - `LocalAPIError` is importable from `sonosify`.
