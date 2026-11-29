@@ -96,6 +96,30 @@ uv run smelt check --fail-on warning
 uv run pytest
 ```
 
+## Publishing a release
+
+On [PyPI's Publishing page for sonosify](https://pypi.org/manage/project/sonosify/settings/publishing/),
+register a GitHub Actions Trusted Publisher with these values.
+
+| Field | Value |
+| --- | --- |
+| Owner | `mathisarends` |
+| Repository name | `sonosify` |
+| Workflow name | `release.yml` |
+| Environment name | `pypi` |
+
+In GitHub, configure the `pypi` environment to allow only deployment tags
+matching `v*`.
+
+Update `project.version` in `pyproject.toml` to a version that is new to PyPI,
+run `uv lock`, and merge those files and the changelog update into `main`.
+Publish a GitHub Release with the matching `v<version>` tag on the release
+commit. The Release workflow runs CI, builds and verifies both distributions,
+and publishes them to PyPI with attestations via OpenID Connect.
+
+To run the checks and build without uploading to PyPI, dispatch the Release
+workflow from `main` in GitHub Actions.
+
 ## Project layout
 
 - `sonosify/client.py` — speaker commands and client lifecycle
