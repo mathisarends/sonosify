@@ -5,6 +5,8 @@ API, and every break is listed here with its migration.
 
 ## Unreleased
 
+## 0.6.0 - 2026-11-29
+
 ### Breaking changes
 
 - `SonosController.watch()` and `SpeakerClient.watch()` now return async
@@ -35,7 +37,7 @@ API, and every break is listed here with its migration.
   `system.coordinator_for(system.find(room))` to `SpeakerClient.from_speaker()`.
 
 - **Audio clip options are one value object.** `play_audio_clip()`,
-  `play_audio_clip_data()`, `stream_audio_clip()`, and `play_pcm()` take a required
+  `play_audio_clip_data()`, and `stream_audio_clip()` take a required
   keyword-only `options: AudioClipOptions` instead of the separate `app_id`, `name`,
   `volume`, `priority`, `clip_type`, and `led_behavior` arguments.
 
@@ -63,7 +65,6 @@ API, and every break is listed here with its migration.
   | `SonosController(timeout=, discovery_timeout=)` and the properties of the same names | `timeout_seconds`, `discovery_timeout_seconds` |
   | `SonosSystem(timeout=)`, `SonosSystem.timeout` | `timeout_seconds` |
   | `discover(timeout=, discovery_timeout=)` | `timeout_seconds=`, `discovery_timeout_seconds=` |
-  | `SonosClient.play_pcm(timeout=)` | `timeout_seconds=` |
   | `HostedAudioClip` and `AudioClipStream`: `wait_until_fetched(timeout=)`, `wait_until_finished(timeout=)` | `timeout_seconds=` |
   | `sonosify.client.DEFAULT_TIMEOUT` | `DEFAULT_TIMEOUT_SECONDS` |
 
@@ -93,6 +94,8 @@ API, and every break is listed here with its migration.
 
 ### Added
 
+- `SpeakerClient.play_pcm()` plays PCM from an async iterator over current
+  playback. Call `prepare_audio()` in advance to reduce startup delay.
 - GitHub Releases can publish verified wheels and source distributions to PyPI
   with Trusted Publishing and build attestations.
 - `AudioClipOptions` and `ClipContentType`. `content_type` still accepts the plain
