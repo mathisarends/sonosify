@@ -16,7 +16,7 @@ from sonosify import (
     ClipContentType,
     ClipPriority,
     ClipStatus,
-    SonosClient,
+    SpeakerClient,
 )
 
 
@@ -40,7 +40,7 @@ async def main(path: Path, volume: int | None) -> None:
     settings = _Settings()
     audio = path.read_bytes()
 
-    async with SonosClient(settings.sonos_ip_address) as speaker:
+    async with SpeakerClient(settings.sonos_ip_address) as speaker:
         handle = await speaker.play_audio_clip_data(
             audio,
             content_type=_content_type(path),

@@ -21,13 +21,13 @@ from sonosify import (
     AudioClipOptions,
     ClipPriority,
     ClipType,
-    SonosClient,
+    SpeakerClient,
     streaming_wav_header,
 )
 
 
 async def _measure(
-    client: SonosClient,
+    client: SpeakerClient,
     *,
     sample_rate: int,
     channels: int,
@@ -139,7 +139,7 @@ def _format(value: str) -> tuple[int, int]:
 async def _main(args: argparse.Namespace) -> None:
     records = []
     try:
-        async with SonosClient(args.ip) as client:
+        async with SpeakerClient(args.ip) as client:
             for repeat in range(1, args.repeat + 1):
                 for sample_rate, channels in args.formats:
                     for prebuffer_ms in args.prebuffer_ms:

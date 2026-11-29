@@ -9,7 +9,7 @@ Usage:
 import asyncio
 import sys
 
-from sonosify import discover
+from sonosify import SonosController
 
 
 async def main() -> None:
@@ -20,17 +20,14 @@ async def main() -> None:
         )
 
     action = sys.argv[1]
-    system = await discover()
-
-    if action == "join":
-        member, coordinator = sys.argv[2], sys.argv[3]
-        coordinator_speaker = system.find(coordinator)
-        async with system.client(member, coordinator=False) as client:
-            await client.join(coordinator_speaker)
-    else:
-        room = sys.argv[2]
-        async with system.client(room, coordinator=False) as client:
-            await client.unjoin()
+    async with SonosController() as sonos:
+        if action == "join":
+            system = await sonos.discover()
+            member = await sonos.speaker(sys.argv[2])
+            await member.join(system.find(sys.argv[3]))
+        else:
+            member = await sonos.speaker(sys.argv[2])
+            await member.unjoin()
 
 
 asyncio.run(main())

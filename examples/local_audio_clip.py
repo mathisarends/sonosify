@@ -10,7 +10,7 @@ import asyncio
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from sonosify import AudioClipOptions, ClipPriority, ClipType, SonosClient
+from sonosify import AudioClipOptions, ClipPriority, ClipType, SpeakerClient
 
 
 class _Settings(BaseSettings):
@@ -26,7 +26,7 @@ async def main(volume: int | None) -> None:
         f"using configured speaker: {settings.sonos_speaker_name} "
         f"({settings.sonos_ip_address})"
     )
-    async with SonosClient(settings.sonos_ip_address) as speaker:
+    async with SpeakerClient(settings.sonos_ip_address) as speaker:
         clip = await speaker.play_audio_clip(
             options=AudioClipOptions(
                 app_id="io.github.mathisarends.sonosify",

@@ -6,9 +6,9 @@ from xml.etree import ElementTree
 
 import httpx2
 
-from .client import DEFAULT_TIMEOUT_SECONDS, SonosClient
+from .client import DEFAULT_TIMEOUT_SECONDS, SpeakerClient
 from .errors import DiscoveryError
-from .models import Group, Speaker
+from .models import Group, SpeakerInfo
 from .parsing import _element_text, _find_element
 from .ssdp import _find_player_locations
 from .topology import SonosSystem
@@ -53,7 +53,7 @@ async def discover(
 
 async def _speakers_from_locations(
     locations: Iterable[str], timeout_seconds: float
-) -> tuple[Speaker, ...]:
+) -> tuple[SpeakerInfo, ...]:
     async with httpx2.AsyncClient(timeout=timeout_seconds) as client:
         tasks = [_speaker_from_location(client, location) for location in locations]
         results = await asyncio.gather(*tasks)
@@ -65,7 +65,7 @@ async def _speakers_from_locations(
 
 async def _speaker_from_location(
     client: httpx2.AsyncClient, location: str
-) -> Speaker | None:
+) -> SpeakerInfo | None:
     try:
         response = await client.get(location)
         response.raise_for_status()
@@ -74,7 +74,7 @@ async def _speaker_from_location(
         return None
 
 
-def _speaker_from_device_xml(location: str, xml_text: str) -> Speaker:
+def _speaker_from_device_xml(location: str, xml_text: str) -> SpeakerInfo:
     parsed = urlparse(location)
     root = ElementTree.fromstring(xml_text)
     device = _find_element(root, _DeviceTag.DEVICE)
@@ -84,18 +84,18 @@ def _speaker_from_device_xml(location: str, xml_text: str) -> Speaker:
         device, _DeviceTag.FRIENDLY_NAME
     )
     uid = _element_text(device, _DeviceTag.UDN).removeprefix(_UUID_PREFIX)
-    return Speaker(
+    return SpeakerInfo(
         ip=parsed.hostname or "", port=parsed.port or 1400, room_name=room, uid=uid
     )
 
 
 async def _query_household(
-    speakers: tuple[Speaker, ...], timeout_seconds: float
+    speakers: tuple[SpeakerInfo, ...], timeout_seconds: float
 ) -> _Household | None:
     by_uid = {speaker.uid: speaker for speaker in speakers if speaker.uid}
     for speaker in speakers:
         try:
-            async with SonosClient.from_speaker(
+            async with SpeakerClient.from_speaker(
                 speaker, timeout_seconds=timeout_seconds
             ) as client:
                 state = await client.get_zone_group_state()
@@ -122,7 +122,7 @@ def _without_invisible(household: _Household) -> _Household:
     return _Household(speakers, groups)
 
 
-def _groups_from_speakers(speakers: tuple[Speaker, ...]) -> tuple[Group, ...]:
+def _groups_from_speakers(speakers: tuple[SpeakerInfo, ...]) -> tuple[Group, ...]:
     return tuple(
         Group(
             id=speaker.uid or speaker.ip,

@@ -13,7 +13,7 @@ import asyncio
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from sonosify import AudioClipOptions, ClipPriority, SonosClient
+from sonosify import AudioClipOptions, ClipPriority, SpeakerClient
 
 _DEMO_STREAM_URL = "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3"
 
@@ -31,7 +31,7 @@ async def _main(stream_url: str, volume: int | None) -> None:
         f"using configured speaker: {settings.sonos_speaker_name} "
         f"({settings.sonos_ip_address})"
     )
-    async with SonosClient(settings.sonos_ip_address) as speaker:
+    async with SpeakerClient(settings.sonos_ip_address) as speaker:
         clip = await speaker.play_audio_clip(
             stream_url,
             options=AudioClipOptions(

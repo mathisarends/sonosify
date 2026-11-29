@@ -1,14 +1,16 @@
+from warnings import deprecated
+
 import httpx2
 
-from .client import DEFAULT_TIMEOUT_SECONDS, SonosClient
+from .client import DEFAULT_TIMEOUT_SECONDS, SpeakerClient
 from .errors import AmbiguousSpeakerError, SpeakerNotFoundError
-from .models import Group, Speaker
+from .models import Group, SpeakerInfo
 
 
 class SonosSystem:
     def __init__(
         self,
-        speakers: tuple[Speaker, ...],
+        speakers: tuple[SpeakerInfo, ...],
         groups: tuple[Group, ...],
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
@@ -17,7 +19,7 @@ class SonosSystem:
         self._timeout_seconds = timeout_seconds
 
     @property
-    def speakers(self) -> tuple[Speaker, ...]:
+    def speakers(self) -> tuple[SpeakerInfo, ...]:
         return self._speakers
 
     @property
@@ -34,7 +36,7 @@ class SonosSystem:
         *,
         ip: str | None = None,
         include_invisible: bool = False,
-    ) -> Speaker:
+    ) -> SpeakerInfo:
         candidates = (
             self._speakers
             if include_invisible
@@ -75,7 +77,7 @@ class SonosSystem:
             raise AmbiguousSpeakerError(query, room_names)
         raise SpeakerNotFoundError(f"no speaker matching {query!r}", query=query)
 
-    def coordinator_for(self, speaker: Speaker) -> Speaker:
+    def coordinator_for(self, speaker: SpeakerInfo) -> SpeakerInfo:
         uid = speaker.coordinator_uid or speaker.uid
         if not uid:
             return speaker
@@ -84,6 +86,10 @@ class SonosSystem:
                 return candidate
         return speaker
 
+    @deprecated(
+        "SonosSystem.client() is deprecated. Use SonosController.speaker() for "
+        "room control, or SpeakerClient.from_speaker() for a specific device."
+    )
     def client(
         self,
         query: str | None = None,
@@ -92,10 +98,10 @@ class SonosSystem:
         coordinator: bool = True,
         include_invisible: bool = False,
         http_client: httpx2.AsyncClient | None = None,
-    ) -> SonosClient:
+    ) -> SpeakerClient:
         speaker = self.find(query, ip=ip, include_invisible=include_invisible)
         if coordinator:
             speaker = self.coordinator_for(speaker)
-        return SonosClient.from_speaker(
+        return SpeakerClient.from_speaker(
             speaker, timeout_seconds=self._timeout_seconds, http_client=http_client
         )

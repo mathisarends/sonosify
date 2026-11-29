@@ -18,7 +18,7 @@ from sonosify import (
     AudioClipOptions,
     ClipPriority,
     ClipType,
-    SonosClient,
+    SpeakerClient,
 )
 
 
@@ -64,7 +64,7 @@ async def _pcm_file(path: Path) -> AsyncIterator[bytes]:
 
 
 async def _main(args: argparse.Namespace) -> None:
-    async with SonosClient(args.ip) as client:
+    async with SpeakerClient(args.ip) as client:
         await client.prepare_audio()
         result = await client.play_pcm(
             _pcm48_stereo(_pcm_file(args.pcm_file)),

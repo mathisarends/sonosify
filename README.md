@@ -22,7 +22,7 @@ speakers on your LAN — no cloud account, no API keys.
 - [API reference](#api-reference)
   - [`SonosController`](#sonoscontroller)
   - [`SonosSystem`](#sonossystem)
-  - [`SonosClient`](#sonosclient)
+  - [`SpeakerClient`](#speakerclient)
     - [Transport control](#transport-control)
     - [Volume and mute](#volume-and-mute)
     - [Status](#status)
@@ -68,13 +68,13 @@ from sonosify import SonosController
 
 async def main():
     async with SonosController() as sonos:
-        speakers = await sonos.speakers()
-        print([speaker.room_name for speaker in speakers])
-
         kitchen = await sonos.speaker("Kitchen")
         await kitchen.pause()
         await kitchen.set_volume(25)
         print(await kitchen.now_playing())
+
+        for speaker in await sonos.speakers():
+            print(speaker.ip, await speaker.get_volume())
 
 
 asyncio.run(main())
@@ -85,11 +85,11 @@ Lower-level direct device access is also available, bypassing discovery entirely
 ```python
 import asyncio
 
-from sonosify import SonosClient
+from sonosify import SpeakerClient
 
 
 async def main():
-    async with SonosClient("192.168.1.42") as speaker:
+    async with SpeakerClient("192.168.1.42") as speaker:
         await speaker.play_uri("https://example.com/live.mp3", radio=True, title="Example Radio")
 
 
@@ -104,16 +104,15 @@ The public surface is fully async and built from three layers:
 | --- | --- | --- |
 | Household | `SonosController` | Discovery, caching the topology, convenience shortcuts, watching |
 | Topology | `SonosSystem` | Snapshot of speakers and groups; resolves a room name to a speaker |
-| Device | `SonosClient` | Every command against one speaker (UPnP/SOAP + local WebSocket) |
+| Device | `SpeakerClient` | Every command against one speaker (UPnP/SOAP + local WebSocket) |
 
 `SonosController` is the normal entry point. Open it with `async with`; it
-lazily discovers speakers, caches the topology, and reuses one `SonosClient`
+lazily discovers speakers, caches the topology, and reuses one `SpeakerClient`
 per target device. It owns those clients and closes their HTTP connections,
 WebSockets, clip servers, and controller-created subscriptions on context exit.
 
 For direct access, `await sonos.speaker(ip="192.168.1.42")` skips discovery.
-Standalone `SonosClient` instances and clients from `SonosSystem.client()`
-remain caller-owned: close them with their own `async with` blocks.
+Use `async with SpeakerClient(ip)` for a standalone connection to one device.
 
 ## API reference
 
@@ -134,8 +133,8 @@ SonosController(
 | --- | --- | --- |
 | `await close()` | `None` | Closes all managed clients, active controller subscriptions, and the shared HTTP pool; also called on context exit |
 | `await discover()` | `SonosSystem` | Refreshes discovery and caches the resulting topology |
-| `await speakers()` | `tuple[Speaker, ...]` | Lists discovered speaker metadata; discovers on first use |
-| `await speaker(room=None, *, ip=None)` | `SonosClient` | Resolves and reuses a managed client. Discovers on first named lookup; `ip` skips discovery. Pass either a room or an IP. The handle always represents the selected room. Transport, queue, and group-volume commands automatically use its group coordinator |
+| `await speakers()` | `tuple[SpeakerClient, ...]` | Returns the same managed clients as individual room lookups, in discovery order |
+| `await speaker(room=None, *, ip=None)` | `SpeakerClient` | Resolves and reuses a managed client. Discovers on first named lookup; `ip` skips discovery. Pass either a room or an IP. The handle always represents the selected room. Transport, queue, and group-volume commands automatically use its group coordinator |
 | `watch(room=None, *, ip=None, services=..., callback_host=None, callback_port=0, timeout_seconds=300)` | async context manager → `EventSubscription` | Subscribes to live UPnP events for one speaker (see [Live events](#live-events)) |
 | `await play(room=None, *, ip=None)` | `None` | Plays through a managed client, reusing its connections |
 | `await pause(room=None, *, ip=None)` | `None` | Pauses through a managed client |
@@ -167,14 +166,21 @@ context; leaving it keeps the managed speaker's connections available.
 
 **Migrating from the previous API:** rename `await sonos.client(...)` to
 `await sonos.speaker(...)`, move `async with` to the controller, and remove the
-per-speaker context. `SonosSystem.client()` and direct `SonosClient` usage keep
-their existing lifetimes.
+per-speaker context. To list room names or inspect group membership, use the discovery snapshot:
+
+```python
+system = await sonos.discover()
+print([info.room_name for info in system.speakers])
+```
+
+`SpeakerClient` and `SpeakerInfo` are the new names for `SonosClient` and `Speaker`.
+Both previous imports remain available as aliases.
 
 Controller speaker handles keep their room identity: volume, mute, audio clips,
 `join()`, and `unjoin()` target that room. Playback, queue, and group volume use
 the coordinator from the cached topology. After changing groups, call
 `await sonos.discover()`; existing handles then use the refreshed routing.
-The controller no longer accepts a `coordinator` flag. Direct `SonosClient`
+The controller no longer accepts a `coordinator` flag. Direct `SpeakerClient`
 instances and the lower-level `SonosSystem.client()` keep explicit targeting.
 
 The module-level `discover()` function is exported too, if you want a
@@ -195,19 +201,28 @@ discovery to pick up grouping changes.
 
 | Member | Returns | Description |
 | --- | --- | --- |
-| `speakers` | `tuple[Speaker, ...]` | All discovered speakers |
+| `speakers` | `tuple[SpeakerInfo, ...]` | All discovered speakers |
 | `groups` | `tuple[Group, ...]` | Zone groups with their members |
-| `find(query=None, *, ip=None, include_invisible=False)` | `Speaker` | Resolves a room name: exact case-insensitive match first, then substring match. Raises `AmbiguousSpeakerError` on multiple substring hits, `SpeakerNotFoundError` on none. With no `query` it returns the only speaker, if there is exactly one |
-| `coordinator_for(speaker)` | `Speaker` | The group coordinator for a speaker, or the speaker itself when standalone |
-| `client(query=None, *, ip=None, coordinator=True, include_invisible=False, http_client=None)` | `SonosClient` | `find()` plus `SonosClient.from_speaker()` |
+| `find(query=None, *, ip=None, include_invisible=False)` | `SpeakerInfo` | Resolves a room name: exact case-insensitive match first, then substring match. Raises `AmbiguousSpeakerError` on multiple substring hits, `SpeakerNotFoundError` on none. With no `query` it returns the only speaker, if there is exactly one |
+| `coordinator_for(speaker)` | `SpeakerInfo` | The group coordinator for a speaker, or the speaker itself when standalone |
+| `client(query=None, *, ip=None, coordinator=True, include_invisible=False, http_client=None)` | `SpeakerClient` | Deprecated. Creates a caller-owned client for the coordinator by default |
 
-### `SonosClient`
+For a caller-owned connection to the same coordinator as the deprecated
+`system.client(room)`, select it explicitly:
+
+```python
+target = system.coordinator_for(system.find("Kitchen"))
+async with SpeakerClient.from_speaker(target, timeout_seconds=system.timeout_seconds) as client:
+    await client.pause()
+```
+
+### `SpeakerClient`
 
 All commands for a single speaker. Speaks UPnP/SOAP over HTTP on port 1400,
 plus the local Control API WebSocket for audio clips.
 
 ```python
-SonosClient(
+SpeakerClient(
     ip: str,
     *,
     port: int = 1400,
@@ -216,7 +231,7 @@ SonosClient(
     http_client: httpx2.AsyncClient | None = None,  # inject to share a connection pool
 )
 
-SonosClient.from_speaker(speaker, *, timeout_seconds=15.0, http_client=None)  # classmethod
+SpeakerClient.from_speaker(speaker, *, timeout_seconds=15.0, http_client=None)  # classmethod
 ```
 
 Properties: `ip`, `port`, `uid`, `base_url`. Use it as an async context manager,
@@ -308,14 +323,14 @@ shuffle preserves repeat and vice versa.
 
 | Method | Description |
 | --- | --- |
-| `await join(coordinator)` | Joins the group of a `Speaker` or RINCON uid — this speaker becomes a follower |
+| `await join(coordinator)` | Joins the group of a `SpeakerInfo` or RINCON uid — this speaker becomes a follower |
 | `await unjoin()` | Leaves the group and becomes a standalone coordinator |
 
 #### Line-in and TV
 
 | Method | Description |
 | --- | --- |
-| `await line_in(source=None)` | Plays the analog line-in of `source` (a `Speaker`, a RINCON uid, or this speaker when omitted) |
+| `await line_in(source=None)` | Plays the analog line-in of `source` (a `SpeakerInfo`, a RINCON uid, or this speaker when omitted) |
 | `await tv()` | Switches a soundbar to its TV/S-PDIF input; requires a client that knows its `uid` |
 
 #### Audio clips
@@ -479,7 +494,7 @@ For an existing Realtime PCM stream, forward decoded
 bytes without writing a temporary file. End the input iterator at
 `response.output_audio.done`; cancel the forwarding task to interrupt a turn.
 
-Keep one `SonosClient` open across responses, and create the stream and write
+Keep one `SpeakerClient` open across responses, and create the stream and write
 its WAV header before waiting for the first PCM chunk. This overlaps the
 identity lookup, WebSocket handshake, and HTTP fetch with model generation.
 Use `prebuffer_bytes=0` for minimum added startup delay. Increase it only when
@@ -504,7 +519,7 @@ realtime speed and an already primed HTTP stream (three trials each):
 These are player-status timestamps, not microphone measurements of audible
 onset, and exclude model generation time. The format results suggest a
 byte-based startup buffer on this device; they do not establish a fixed
-latency guarantee for other players or firmware. With the `SonosClient`
+latency guarantee for other players or firmware. With the `SpeakerClient`
 already constructed, preparing the stream took about 200–240 ms on first use
 and about 1 ms on later uses. The stream
 write path was reduced from about 0.5 ms to 0.04 ms per 20 ms PCM chunk.
@@ -567,7 +582,7 @@ async for event in watcher:
 ```
 
 `SonosController.watch()` manages the subscription within the open controller.
-`SonosClient.watch()` returns a caller-owned `EventSubscription`; use its own
+`SpeakerClient.watch()` returns a caller-owned `EventSubscription`; use its own
 `async with` block to unsubscribe and release the callback server.
 
 | Member | Description |
@@ -608,7 +623,8 @@ def dropped(event: SubscriptionLost) -> None:
 
 @watcher.on(SubscriptionRestored)
 async def back(event: SubscriptionRestored) -> None:
-    print("back", await sonos.now_playing("Kitchen"))
+    kitchen = await sonos.speaker("Kitchen")
+    print("back", await kitchen.now_playing())
 ```
 
 An outage is noticed on the next renewal, so within half of `timeout_seconds`
@@ -668,7 +684,7 @@ options accepted by `set_repeat()`. All data models are frozen Pydantic models.
 
 | Model | Fields |
 | --- | --- |
-| `Speaker` | `ip`, `room_name`, `uid`, `zone_name`, `coordinator_uid`, `is_coordinator`, `invisible`, `port` |
+| `SpeakerInfo` | `ip`, `room_name`, `uid`, `zone_name`, `coordinator_uid`, `is_coordinator`, `invisible`, `port` |
 | `Group` | `id`, `coordinator_uid`, `members`, plus a `coordinator` property |
 | `Track` | `title`, `creator`, `album`, `uri`, `album_art_uri`, `duration`, `position` |
 | `PlaybackState` | `state`, `track`, `relative_time`, `absolute_time`, `track_duration` |

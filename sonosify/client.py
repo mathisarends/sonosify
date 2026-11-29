@@ -34,7 +34,7 @@ from .models import (
     PlaybackState,
     PositionInfo,
     RepeatMode,
-    Speaker,
+    SpeakerInfo,
     Track,
     TransportInfo,
 )
@@ -46,7 +46,7 @@ from .soap import soap_call
 DEFAULT_TIMEOUT_SECONDS = 15.0
 
 
-class SonosClient:
+class SpeakerClient:
     def __init__(
         self,
         ip: str,
@@ -55,7 +55,7 @@ class SonosClient:
         uid: str = "",
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         http_client: httpx2.AsyncClient | None = None,
-        resolve_transport: Callable[[], Awaitable[SonosClient]] | None = None,
+        resolve_transport: Callable[[], Awaitable[SpeakerClient]] | None = None,
     ) -> None:
         """Control the player at ``ip``.
 
@@ -92,11 +92,11 @@ class SonosClient:
     @classmethod
     def from_speaker(
         cls,
-        speaker: Speaker,
+        speaker: SpeakerInfo,
         *,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         http_client: httpx2.AsyncClient | None = None,
-        resolve_transport: Callable[[], Awaitable[SonosClient]] | None = None,
+        resolve_transport: Callable[[], Awaitable[SpeakerClient]] | None = None,
     ) -> Self:
         return cls(
             speaker.ip,
@@ -322,15 +322,15 @@ class SonosClient:
             await self.play()
         return position
 
-    async def line_in(self, source: Speaker | str | None = None) -> None:
+    async def line_in(self, source: SpeakerInfo | str | None = None) -> None:
         source_uid = self._source_uid(source)
         await self.play_uri(f"x-rincon-stream:{source_uid}")
 
     async def tv(self) -> None:
         if not self._uid:
             raise ValueError(
-                "tv playback requires a SonosClient created from a "
-                "discovered Speaker with uid"
+                "tv playback requires a SpeakerClient created from a "
+                "discovered SpeakerInfo with uid"
             )
         await self.play_uri(f"x-sonos-htastream:{self._uid}:spdif")
 
@@ -467,7 +467,7 @@ class SonosClient:
         )
         await self.play()
 
-    async def join(self, coordinator: Speaker | str) -> None:
+    async def join(self, coordinator: SpeakerInfo | str) -> None:
         coordinator_uid = self._source_uid(coordinator)
         await self._soap(
             _UPnPService.AV_TRANSPORT,
@@ -534,7 +534,7 @@ class SonosClient:
                     return self._uid
         raise LocalAPIError("player device metadata contains no UDN")
 
-    async def _transport_client(self) -> SonosClient:
+    async def _transport_client(self) -> SpeakerClient:
         self._ensure_open()
         if self._resolve_transport is None:
             return self
@@ -584,15 +584,18 @@ class SonosClient:
             args,
         )
 
-    def _source_uid(self, source: Speaker | str | None) -> str:
-        if isinstance(source, Speaker):
+    def _source_uid(self, source: SpeakerInfo | str | None) -> str:
+        if isinstance(source, SpeakerInfo):
             return source.uid
         if isinstance(source, str):
             return source.removeprefix("uuid:")
         if self._uid:
             return self._uid
-        raise ValueError("line-in playback requires a source Speaker or RINCON uid")
+        raise ValueError("line-in playback requires a source SpeakerInfo or RINCON uid")
 
     def _ensure_open(self) -> None:
         if self._closed:
             raise RuntimeError("speaker client is closed")
+
+
+SonosClient = SpeakerClient

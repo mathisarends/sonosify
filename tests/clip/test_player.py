@@ -9,7 +9,7 @@ from sonosify import (
     AudioClipOptions,
     ClipContentType,
     ClipStatus,
-    SonosClient,
+    SpeakerClient,
     streaming_wav_header,
 )
 from sonosify.clip.websocket import AudioClipWebSocket
@@ -67,7 +67,7 @@ async def test_play_pcm_wraps_arbitrary_chunks_and_owns_stream(stream: _Stream) 
         yield b"a"
         yield b"bcd"
 
-    async with SonosClient("192.0.2.1", uid="RINCON_1") as client:
+    async with SpeakerClient("192.0.2.1", uid="RINCON_1") as client:
         result = await client.play_pcm(
             chunks(),
             options=_OPTIONS,
@@ -86,7 +86,7 @@ async def test_play_pcm_prebuffers_the_header_and_whole_frames(
     async def chunks():
         yield b"ab"
 
-    async with SonosClient("192.0.2.1", uid="RINCON_1") as client:
+    async with SpeakerClient("192.0.2.1", uid="RINCON_1") as client:
         await client.play_pcm(
             chunks(),
             options=_OPTIONS,
@@ -122,7 +122,7 @@ async def test_play_pcm_aborts_and_closes_on_failure(
         "cancel": asyncio.CancelledError,
         "timeout": TimeoutError,
     }.get(failure, ValueError)
-    async with SonosClient("192.0.2.1", uid="RINCON_1") as client:
+    async with SpeakerClient("192.0.2.1", uid="RINCON_1") as client:
         playback = asyncio.create_task(
             client.play_pcm(
                 chunks(),
@@ -149,7 +149,7 @@ async def test_play_pcm_validates_before_opening_stream(
     async def chunks():
         yield b"ab"
 
-    async with SonosClient("192.0.2.1", uid="RINCON_1") as client:
+    async with SpeakerClient("192.0.2.1", uid="RINCON_1") as client:
         with pytest.raises(ValueError, match="prebuffer_seconds"):
             await client.play_pcm(
                 chunks(),
@@ -171,7 +171,7 @@ async def test_play_pcm_preserves_producer_error_if_abort_fails(
         raise LookupError("producer failed")
         yield b""  # pragma: no cover
 
-    async with SonosClient("192.0.2.1", uid="RINCON_1") as client:
+    async with SpeakerClient("192.0.2.1", uid="RINCON_1") as client:
         with pytest.raises(LookupError, match="producer failed"):
             await client.play_pcm(
                 chunks(),
@@ -189,7 +189,7 @@ async def test_hosting_audio_after_close_is_rejected_without_a_server(
 ) -> None:
     server_factory = Mock()
     monkeypatch.setattr(player_module, "AudioClipServer", server_factory)
-    client = SonosClient("192.0.2.1", uid="RINCON_1")
+    client = SpeakerClient("192.0.2.1", uid="RINCON_1")
     await client.close()
 
     with pytest.raises(RuntimeError, match="client is closed"):
@@ -225,7 +225,7 @@ async def test_closing_during_prepare_leaves_no_server_or_subscription_behind(
     monkeypatch.setattr(AudioClipWebSocket, "subscribe_audio_clips", subscribe)
     monkeypatch.setattr(AudioClipWebSocket, "close", close)
     monkeypatch.setattr(player_module, "AudioClipServer", Server)
-    client = SonosClient("192.0.2.1", uid="RINCON_1")
+    client = SpeakerClient("192.0.2.1", uid="RINCON_1")
 
     preparing = asyncio.create_task(client.prepare_audio())
     await asyncio.wait_for(subscribing.wait(), timeout=1)
@@ -267,7 +267,7 @@ async def test_failed_command_removes_the_hosted_audio(
     monkeypatch.setattr(AudioClipWebSocket, "subscribe_audio_clips", subscribe)
     monkeypatch.setattr(AudioClipWebSocket, "send_command", send_command)
 
-    async with SonosClient("192.0.2.1", uid="RINCON_1") as client:
+    async with SpeakerClient("192.0.2.1", uid="RINCON_1") as client:
         with pytest.raises(ConnectionError, match="player unreachable"):
             await client.play_audio_clip_data(
                 b"mp3",
@@ -320,7 +320,7 @@ async def test_play_pcm_returns_terminal_status_with_full_queue(
     monkeypatch.setattr(AudioClipWebSocket, "subscribe_audio_clips", subscribe)
     monkeypatch.setattr(AudioClipWebSocket, "send_command", command)
     monkeypatch.setattr(AudioClipWebSocket, "wait_for_audio_clip", terminal)
-    async with SonosClient("127.0.0.1", uid="RINCON_1") as client:
+    async with SpeakerClient("127.0.0.1", uid="RINCON_1") as client:
         result = await client.play_pcm(
             chunks(),
             options=_OPTIONS,
@@ -350,6 +350,6 @@ async def test_pcm_source_starts_before_header_acknowledgement(
         yield b"ab"
 
     monkeypatch.setattr(stream, "write", delayed_write)
-    async with SonosClient("127.0.0.1", uid="RINCON_1") as client:
+    async with SpeakerClient("127.0.0.1", uid="RINCON_1") as client:
         await client.play_pcm(chunks(), options=_OPTIONS, sample_rate=24_000)
     assert stream.writes == [header, b"ab"]

@@ -1,4 +1,4 @@
-from .client import SonosClient as SonosClient
+from .client import SonosClient as SonosClient, SpeakerClient as SpeakerClient
 from .clip import (
     AudioClip as AudioClip,
     AudioClipOptions as AudioClipOptions,
@@ -59,6 +59,7 @@ from .models import (
     PositionInfo as PositionInfo,
     RepeatMode as RepeatMode,
     Speaker as Speaker,
+    SpeakerInfo as SpeakerInfo,
     Track as Track,
     TransportInfo as TransportInfo,
     TransportState as TransportState,
