@@ -59,6 +59,14 @@ API, and every break is listed here with its migration.
 - `sonosify.clip.server` no longer contains the hosted and streamed audio types, and
   `AudioClipServer.add()` takes one of them instead of bytes and a content type.
 
+### Fixed
+
+- PCM production can start while the player acknowledges the WAV header.
+  Early terminal clip events stop the producer even when the HTTP queue is full.
+- A prepared clip stream restores its status subscription when the WebSocket
+  reconnects before the clip loads.
+- Coordinator resolution keeps the selected speaker when its identity is missing.
+
 ### Added
 
 - `AudioClipOptions` and `ClipContentType`. `content_type` still accepts the plain

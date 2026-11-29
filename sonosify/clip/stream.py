@@ -29,6 +29,7 @@ class AudioClipStream:
         self._prefix: list[bytes] = []
         self._written_bytes = 0
         self._clip: AudioClip | None = None
+        self._loaded = asyncio.Event()
         self._ended = False
         self._aborted = False
         self._closed = False
@@ -91,18 +92,25 @@ class AudioClipStream:
     async def wait_until_finished(
         self, *, timeout_seconds: float | None = None
     ) -> AudioClip:
-        finished = self._websocket.wait_for_audio_clip(
-            self.id, timeout_seconds=timeout_seconds
-        )
-        self._clip = await self._streamed.run_while_available(finished)
+        clip = self.clip
+        if not clip._is_terminal:
+            finished = self._websocket.wait_for_audio_clip(
+                clip.id, timeout_seconds=timeout_seconds
+            )
+            clip = await self._streamed.run_while_available(finished)
+            self._clip = clip
         self._server.remove(self._token)
-        return self._clip
+        return clip
 
     def close(self) -> None:
         self._closed = True
         self._prefix.clear()
         self._streamed.close()
         self._server.remove(self._token)
+
+    async def _wait_for_loaded_clip(self) -> AudioClip:
+        await self._loaded.wait()
+        return await self.wait_until_finished()
 
     async def _start(self) -> None:
         try:
@@ -111,6 +119,7 @@ class AudioClipStream:
             self._prefix.clear()
             await self._streamed.put(prefix)
             self._clip = await self._load()
+            self._loaded.set()
         except BaseException:
             self._prefix.clear()
             self._server.remove(self._token)

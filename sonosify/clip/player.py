@@ -145,7 +145,17 @@ class _AudioClipPlayer:
                 prebuffer_bytes=prebuffer_bytes,
                 local_host=local_host,
             )
-            return await _play_pcm(stream, chunks, header=header, frame_size=frame_size)
+            try:
+                return await _play_pcm(
+                    stream, chunks, header=header, frame_size=frame_size
+                )
+            except BaseException:
+                # Keep the producer error if cancellation on the player also fails.
+                with contextlib.suppress(Exception):
+                    await stream.abort()
+                raise
+            finally:
+                stream.close()
 
     async def cancel(self, clip_id: str) -> None:
         if not clip_id:
@@ -193,23 +203,41 @@ async def _play_pcm(
     header: bytes,
     frame_size: int,
 ) -> AudioClip:
-    written = 0
+    header_write = asyncio.create_task(stream.write(header))
+    producer = asyncio.create_task(
+        _write_pcm(stream, chunks, header_write=header_write, frame_size=frame_size)
+    )
+    finished = asyncio.create_task(stream._wait_for_loaded_clip())
     try:
-        # Start the player's fetch while the producer generates its first chunk.
-        await stream.write(header)
-        async for chunk in chunks:
-            await stream.write(chunk)
-            written += len(chunk)
-        if not written:
-            raise ValueError("PCM stream must not be empty")
-        if written % frame_size:
-            raise ValueError("PCM stream ended with an incomplete frame")
-        await stream.end()
-        return await stream.wait_until_finished()
-    except BaseException:
-        # Preserve the producer error or cancellation if the player is unreachable.
-        with contextlib.suppress(Exception):
-            await stream.abort()
-        raise
+        await header_write
+        done, _ = await asyncio.wait(
+            (producer, finished), return_when=asyncio.FIRST_COMPLETED
+        )
+        if finished in done:
+            return finished.result()
+        await producer
+        return await finished
     finally:
-        stream.close()
+        for task in (producer, finished, header_write):
+            task.cancel()
+        await asyncio.gather(producer, finished, header_write, return_exceptions=True)
+
+
+async def _write_pcm(
+    stream: AudioClipStream,
+    chunks: AsyncIterable[bytes],
+    *,
+    header_write: asyncio.Task[None],
+    frame_size: int,
+) -> None:
+    written = 0
+    async for chunk in chunks:
+        # The first chunk can be generated while the player acknowledges the header.
+        await header_write
+        await stream.write(chunk)
+        written += len(chunk)
+    if not written:
+        raise ValueError("PCM stream must not be empty")
+    if written % frame_size:
+        raise ValueError("PCM stream ended with an incomplete frame")
+    await stream.end()

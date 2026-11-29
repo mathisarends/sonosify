@@ -129,3 +129,11 @@ def test_system_client_can_target_group_member_directly() -> None:
     client = system.client("Office", coordinator=False)
 
     assert client.ip == "192.168.1.11"
+
+
+def test_coordinator_for_speaker_without_uid_keeps_selected_room() -> None:
+    kitchen = Speaker(ip="192.0.2.1", room_name="Kitchen")
+    office = Speaker(ip="192.0.2.2", room_name="Office")
+    system = SonosSystem((kitchen, office), ())
+
+    assert system.coordinator_for(office) is office

@@ -357,3 +357,33 @@ async def test_close_fails_clip_waiters_and_allows_a_fresh_connection(
             waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
         await transport.close()
+
+
+async def test_prepared_subscription_is_restored_before_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ok = '[{"success": true}, {}]'
+    first = _Connection(ok)
+    second = _Connection(ok, '[{"success": true}, {"id": "clip-2"}]')
+    connections = iter((first, second))
+
+    async def connect(*args, **kwargs):
+        return next(connections)
+
+    monkeypatch.setattr(websocket_module, "connect", connect)
+    transport = AudioClipWebSocket("192.0.2.1", timeout_seconds=1)
+    try:
+        await transport.subscribe_audio_clips("RINCON_1")
+        first.state = State.CLOSED
+        result = await transport.send_command({"command": "loadAudioClip"})
+        assert result == {"id": "clip-2"}
+        assert [json.loads(message)[0] for message in second.sent] == [
+            {
+                "namespace": "audioClip:1",
+                "command": "subscribe",
+                "playerId": "RINCON_1",
+            },
+            {"command": "loadAudioClip"},
+        ]
+    finally:
+        await transport.close()
