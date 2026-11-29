@@ -6,10 +6,10 @@ from typing import Self
 
 import httpx2
 
-from .client import DEFAULT_TIMEOUT_SECONDS, SonosClient
+from .client import DEFAULT_TIMEOUT_SECONDS, SpeakerClient
 from .discovery import _DEFAULT_DISCOVERY_TIMEOUT_SECONDS, discover
 from .events import DEFAULT_SERVICES, EventService, EventSubscription
-from .models import Speaker
+from .models import SpeakerInfo
 from .topology import SonosSystem
 
 
@@ -29,8 +29,8 @@ class SonosController:
         self._lifecycle_lock = asyncio.Lock()
         self._discovery_task: asyncio.Task[SonosSystem] | None = None
         self._http: httpx2.AsyncClient | None = None
-        self._clients: dict[tuple[str, int], SonosClient] = {}
-        self._retired_clients: set[SonosClient] = set()
+        self._clients: dict[tuple[str, int], SpeakerClient] = {}
+        self._retired_clients: set[SpeakerClient] = set()
         self._watchers: dict[EventSubscription, asyncio.Task[None]] = {}
 
     async def __aenter__(self) -> Self:
@@ -82,26 +82,31 @@ class SonosController:
     async def discover(self) -> SonosSystem:
         return await self._get_system(refresh=True)
 
-    async def speakers(self) -> tuple[Speaker, ...]:
+    async def speakers(self) -> tuple[SpeakerClient, ...]:
+        http = self._require_open()
         system = await self._get_system()
-        return system.speakers
+        clients = []
+        for speaker in system.speakers:
+            client = await self._client_for(speaker, http)
+            clients.append(client)
+        return tuple(clients)
 
     async def speaker(
         self, room: str | None = None, *, ip: str | None = None
-    ) -> SonosClient:
+    ) -> SpeakerClient:
         if room is not None and ip is not None:
             raise ValueError("pass either a room name or an IP address")
         http = self._require_open()
         if ip is not None:
-            target = Speaker(ip=ip, room_name="")
+            target = SpeakerInfo(ip=ip, room_name="")
         else:
             system = await self._get_system()
             target = system.find(room, include_invisible=self._include_invisible)
         return await self._client_for(target, http)
 
     async def _client_for(
-        self, target: Speaker, http: httpx2.AsyncClient
-    ) -> SonosClient:
+        self, target: SpeakerInfo, http: httpx2.AsyncClient
+    ) -> SpeakerClient:
         previous = None
         async with self._lock:
             self._require_session(http)
@@ -116,7 +121,7 @@ class SonosController:
                 previous, client = client, None
                 self._retired_clients.add(previous)
             if client is None or client.is_closed:
-                client = SonosClient.from_speaker(
+                client = SpeakerClient.from_speaker(
                     target,
                     timeout_seconds=self._timeout_seconds,
                     http_client=http,
@@ -131,8 +136,8 @@ class SonosController:
         return client
 
     async def _transport_for(
-        self, target: Speaker, http: httpx2.AsyncClient
-    ) -> SonosClient:
+        self, target: SpeakerInfo, http: httpx2.AsyncClient
+    ) -> SpeakerClient:
         async with self._lock:
             self._require_session(http)
             if self._system is not None:

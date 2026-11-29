@@ -13,7 +13,7 @@ import asyncio
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from sonosify import SonosClient
+from sonosify import SpeakerClient
 
 
 class _Settings(BaseSettings):
@@ -29,7 +29,7 @@ async def _main(seconds: float) -> None:
         f"using configured speaker: {settings.sonos_speaker_name} "
         f"({settings.sonos_ip_address})"
     )
-    async with SonosClient(settings.sonos_ip_address) as speaker:
+    async with SpeakerClient(settings.sonos_ip_address) as speaker:
         # The duration is the player's own safety net: even if this script dies
         # before unduck, playback comes back on its own.
         await speaker.duck(int(seconds * 1000))

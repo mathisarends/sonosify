@@ -5,12 +5,12 @@ from xml.etree import ElementTree
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .models import Group, Speaker
+from .models import Group, SpeakerInfo
 from .parsing import _local_name
 
 
 class _Household(NamedTuple):
-    speakers: tuple[Speaker, ...]
+    speakers: tuple[SpeakerInfo, ...]
     groups: tuple[Group, ...]
 
 
@@ -35,7 +35,7 @@ class _ZoneGroupMemberAttributes(BaseModel):
     invisible: bool = Field(False, alias="Invisible")
 
 
-def _parse_household(state: str, known: dict[str, Speaker]) -> _Household | None:
+def _parse_household(state: str, known: dict[str, SpeakerInfo]) -> _Household | None:
     if not state:
         return None
     try:
@@ -51,7 +51,9 @@ def _parse_household(state: str, known: dict[str, Speaker]) -> _Household | None
     return _Household(tuple(speakers.values()), groups)
 
 
-def _parse_group(zone_group: ElementTree.Element, known: dict[str, Speaker]) -> Group:
+def _parse_group(
+    zone_group: ElementTree.Element, known: dict[str, SpeakerInfo]
+) -> Group:
     group = _ZoneGroupAttributes.model_validate(zone_group.attrib)
     members = tuple(
         _parse_member(element, group.coordinator_uid, known)
@@ -62,12 +64,12 @@ def _parse_group(zone_group: ElementTree.Element, known: dict[str, Speaker]) -> 
 
 
 def _parse_member(
-    element: ElementTree.Element, coordinator_uid: str, known: dict[str, Speaker]
-) -> Speaker:
+    element: ElementTree.Element, coordinator_uid: str, known: dict[str, SpeakerInfo]
+) -> SpeakerInfo:
     member = _ZoneGroupMemberAttributes.model_validate(element.attrib)
     location = urlparse(member.location)
-    base = known.get(member.uid, Speaker(ip="", room_name=""))
-    return Speaker(
+    base = known.get(member.uid, SpeakerInfo(ip="", room_name=""))
+    return SpeakerInfo(
         ip=location.hostname or base.ip,
         port=location.port or base.port,
         room_name=member.zone_name or base.room_name,

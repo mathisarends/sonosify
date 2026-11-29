@@ -18,8 +18,8 @@ from sonosify import (
     AudioClipOptions,
     ClipPriority,
     ClipType,
-    SonosClient,
     SonosController,
+    SpeakerClient,
     streaming_wav_header,
 )
 
@@ -62,7 +62,7 @@ def _report(started: float, message: str) -> None:
 
 
 async def _stream_audio(
-    client: SonosClient,
+    client: SpeakerClient,
     chunks: AsyncIterable[bytes],
     *,
     prebuffer_seconds: float,

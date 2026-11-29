@@ -7,6 +7,16 @@ API, and every break is listed here with its migration.
 
 ### Breaking changes
 
+- `await controller.speakers()` now returns managed `SpeakerClient` objects.
+  Individual room lookups reuse the same clients. For metadata, use
+  `system = await controller.discover()` and read `system.speakers`.
+  The metadata type is now `SpeakerInfo`. The previous names `SonosClient`
+  and `Speaker` remain importable as aliases.
+- `SonosSystem.client()` is deprecated and still targets the coordinator by
+  default. Use `await controller.speaker(room)` to control a room. To migrate
+  a call that specifically targets the coordinator, pass
+  `system.coordinator_for(system.find(room))` to `SpeakerClient.from_speaker()`.
+
 - **Audio clip options are one value object.** `play_audio_clip()`,
   `play_audio_clip_data()`, `stream_audio_clip()`, and `play_pcm()` take a required
   keyword-only `options: AudioClipOptions` instead of the separate `app_id`, `name`,

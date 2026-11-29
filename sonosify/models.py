@@ -30,7 +30,7 @@ class RepeatMode(StrEnum):
     ALL = "all"
 
 
-class Speaker(BaseModel):
+class SpeakerInfo(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     ip: str
@@ -43,15 +43,18 @@ class Speaker(BaseModel):
     port: int = 1400
 
 
+Speaker = SpeakerInfo
+
+
 class Group(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     id: str
     coordinator_uid: str
-    members: tuple[Speaker, ...] = ()
+    members: tuple[SpeakerInfo, ...] = ()
 
     @property
-    def coordinator(self) -> Speaker | None:
+    def coordinator(self) -> SpeakerInfo | None:
         return next(
             (speaker for speaker in self.members if speaker.is_coordinator), None
         )

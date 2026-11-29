@@ -12,7 +12,7 @@ from sonosify import (
     DiscoveryError,
     SonosController,
     SonosSystem,
-    Speaker,
+    SpeakerInfo,
 )
 from sonosify.clip.websocket import AudioClipWebSocket
 
@@ -21,8 +21,8 @@ from sonosify.clip.websocket import AudioClipWebSocket
 def household(monkeypatch: pytest.MonkeyPatch) -> SonosSystem:
     system = SonosSystem(
         (
-            Speaker(ip="192.168.1.10", room_name="Kitchen", uid="k"),
-            Speaker(ip="192.168.1.11", room_name="Office", uid="o"),
+            SpeakerInfo(ip="192.168.1.10", room_name="Kitchen", uid="k"),
+            SpeakerInfo(ip="192.168.1.11", room_name="Office", uid="o"),
         ),
         (),
     )
@@ -67,8 +67,9 @@ async def test_speakers_and_aliases_share_lazy_discovery(
 
     async with SonosController(timeout_seconds=2, discovery_timeout_seconds=1) as sonos:
         assert calls == []
-        assert await sonos.speakers() == household.speakers
-        kitchen = await sonos.speaker("Kitchen")
+        kitchen, office = await sonos.speakers()
+        assert await sonos.speaker("Kitchen") is kitchen
+        assert await sonos.speaker("Office") is office
         assert await sonos.speaker("kitchen") is kitchen
         assert await sonos.speaker("Kitch") is kitchen
         assert await sonos.speaker(ip=kitchen.ip) is kitchen
@@ -103,7 +104,7 @@ async def test_refresh_updates_topology_and_replaces_changed_device(
     monkeypatch: pytest.MonkeyPatch, household: SonosSystem
 ) -> None:
     refreshed = SonosSystem(
-        (Speaker(ip="192.168.1.10", room_name="Dining", uid="new"),), ()
+        (SpeakerInfo(ip="192.168.1.10", room_name="Dining", uid="new"),), ()
     )
 
     async def discover(**kwargs: object) -> SonosSystem:
@@ -113,8 +114,8 @@ async def test_refresh_updates_topology_and_replaces_changed_device(
         first = await sonos.speaker("Kitchen")
         monkeypatch.setattr(controller_module, "discover", discover)
         assert await sonos.discover() is refreshed
-        assert await sonos.speakers() == refreshed.speakers
-        second = await sonos.speaker("Dining")
+        (second,) = await sonos.speakers()
+        assert await sonos.speaker("Dining") is second
         assert second is not first
         assert first.is_closed
         assert second.uid == "new"
@@ -144,8 +145,8 @@ async def test_shortcuts_reuse_clients_and_target_room_volume(
 ) -> None:
     system = SonosSystem(
         (
-            Speaker(ip="192.168.1.10", room_name="Kitchen", uid="k", port=1401),
-            Speaker(
+            SpeakerInfo(ip="192.168.1.10", room_name="Kitchen", uid="k", port=1401),
+            SpeakerInfo(
                 ip="192.168.1.11", room_name="Office", uid="o", coordinator_uid="k"
             ),
         ),
@@ -213,7 +214,7 @@ async def test_concurrent_first_lookups_share_discovery(
             )
             assert first is repeated
             assert office.ip == "192.168.1.11"
-            assert speakers == household.speakers
+            assert speakers == (first, office)
             assert calls == 1
         finally:
             release.set()
@@ -341,7 +342,7 @@ async def test_watch_closes_subscription_and_preserves_managed_client(
         options.update(kwargs)
         return watcher
 
-    monkeypatch.setattr(client_module.SonosClient, "watch", watch)
+    monkeypatch.setattr(client_module.SpeakerClient, "watch", watch)
 
     async with SonosController() as sonos:
         client = await sonos.speaker(ip="192.168.1.10")
@@ -361,8 +362,8 @@ async def test_watch_closes_subscription_and_preserves_managed_client(
 async def test_room_handles_route_transport_but_keep_volume_clips_and_grouping_local(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    kitchen = Speaker(ip="192.168.1.10", room_name="Kitchen", uid="k")
-    office = Speaker(
+    kitchen = SpeakerInfo(ip="192.168.1.10", room_name="Kitchen", uid="k")
+    office = SpeakerInfo(
         ip="192.168.1.11", room_name="Office", uid="o", coordinator_uid="k"
     )
     systems = [
@@ -458,7 +459,7 @@ async def test_pending_subscription_does_not_block_lookups_and_is_cancelled_on_c
 
     watcher = Watcher()
     monkeypatch.setattr(
-        client_module.SonosClient, "watch", lambda self, **kwargs: watcher
+        client_module.SpeakerClient, "watch", lambda self, **kwargs: watcher
     )
 
     async def subscribe(sonos: SonosController) -> None:

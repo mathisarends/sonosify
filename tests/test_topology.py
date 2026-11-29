@@ -3,22 +3,22 @@ import pytest
 from sonosify import (
     AmbiguousSpeakerError,
     Group,
-    SonosClient,
     SonosSystem,
-    Speaker,
+    SpeakerClient,
+    SpeakerInfo,
     SpeakerNotFoundError,
 )
 
 
 def test_system_finds_exact_and_fuzzy_room() -> None:
-    kitchen = Speaker(
+    kitchen = SpeakerInfo(
         ip="192.168.1.10",
         room_name="Kitchen",
         uid="k",
         coordinator_uid="k",
         is_coordinator=True,
     )
-    office = Speaker(
+    office = SpeakerInfo(
         ip="192.168.1.11", room_name="Office", uid="o", coordinator_uid="k"
     )
     system = SonosSystem(
@@ -42,8 +42,8 @@ def test_system_exposes_configured_timeout() -> None:
 def test_system_reports_ambiguous_fuzzy_room() -> None:
     system = SonosSystem(
         (
-            Speaker(ip="1", room_name="Office"),
-            Speaker(ip="2", room_name="Offsite"),
+            SpeakerInfo(ip="1", room_name="Office"),
+            SpeakerInfo(ip="2", room_name="Offsite"),
         ),
         (),
     )
@@ -59,7 +59,7 @@ def test_system_reports_ambiguous_fuzzy_room() -> None:
 
 
 def test_system_find_by_ip() -> None:
-    kitchen = Speaker(ip="192.168.1.10", room_name="Kitchen")
+    kitchen = SpeakerInfo(ip="192.168.1.10", room_name="Kitchen")
     system = SonosSystem((kitchen,), ())
 
     assert system.find(ip="192.168.1.10") == kitchen
@@ -68,11 +68,14 @@ def test_system_find_by_ip() -> None:
 
 
 def test_system_find_without_query_requires_single_speaker() -> None:
-    single = SonosSystem((Speaker(ip="1", room_name="Kitchen"),), ())
+    single = SonosSystem((SpeakerInfo(ip="1", room_name="Kitchen"),), ())
     assert single.find() == single.speakers[0]
 
     multiple = SonosSystem(
-        (Speaker(ip="1", room_name="Kitchen"), Speaker(ip="2", room_name="Office")),
+        (
+            SpeakerInfo(ip="1", room_name="Kitchen"),
+            SpeakerInfo(ip="2", room_name="Office"),
+        ),
         (),
     )
     with pytest.raises(SpeakerNotFoundError):
@@ -80,14 +83,14 @@ def test_system_find_without_query_requires_single_speaker() -> None:
 
 
 def test_system_find_raises_when_no_match() -> None:
-    system = SonosSystem((Speaker(ip="1", room_name="Kitchen"),), ())
+    system = SonosSystem((SpeakerInfo(ip="1", room_name="Kitchen"),), ())
 
     with pytest.raises(SpeakerNotFoundError):
         system.find("Bathroom")
 
 
 def test_system_find_excludes_invisible_speakers_by_default() -> None:
-    hidden = Speaker(ip="1", room_name="Boost", invisible=True)
+    hidden = SpeakerInfo(ip="1", room_name="Boost", invisible=True)
     system = SonosSystem((hidden,), ())
 
     with pytest.raises(SpeakerNotFoundError):
@@ -96,44 +99,46 @@ def test_system_find_excludes_invisible_speakers_by_default() -> None:
 
 
 def test_system_coordinator_for_falls_back_to_self_when_unknown() -> None:
-    orphan = Speaker(ip="1", room_name="Attic", uid="a", coordinator_uid="missing")
+    orphan = SpeakerInfo(ip="1", room_name="Attic", uid="a", coordinator_uid="missing")
     system = SonosSystem((orphan,), ())
 
     assert system.coordinator_for(orphan) == orphan
 
 
 def test_system_client_resolves_to_coordinator_by_default() -> None:
-    coordinator = Speaker(
+    coordinator = SpeakerInfo(
         ip="192.168.1.10", room_name="Kitchen", uid="k", is_coordinator=True
     )
-    member = Speaker(
+    member = SpeakerInfo(
         ip="192.168.1.11", room_name="Office", uid="o", coordinator_uid="k"
     )
     system = SonosSystem((coordinator, member), ())
 
-    client = system.client("Office")
+    with pytest.warns(DeprecationWarning, match="SonosSystem.client"):
+        client = system.client("Office")
 
-    assert isinstance(client, SonosClient)
+    assert isinstance(client, SpeakerClient)
     assert client.ip == "192.168.1.10"
 
 
 def test_system_client_can_target_group_member_directly() -> None:
-    coordinator = Speaker(
+    coordinator = SpeakerInfo(
         ip="192.168.1.10", room_name="Kitchen", uid="k", is_coordinator=True
     )
-    member = Speaker(
+    member = SpeakerInfo(
         ip="192.168.1.11", room_name="Office", uid="o", coordinator_uid="k"
     )
     system = SonosSystem((coordinator, member), ())
 
-    client = system.client("Office", coordinator=False)
+    with pytest.warns(DeprecationWarning, match="SonosSystem.client"):
+        client = system.client("Office", coordinator=False)
 
     assert client.ip == "192.168.1.11"
 
 
 def test_coordinator_for_speaker_without_uid_keeps_selected_room() -> None:
-    kitchen = Speaker(ip="192.0.2.1", room_name="Kitchen")
-    office = Speaker(ip="192.0.2.2", room_name="Office")
+    kitchen = SpeakerInfo(ip="192.0.2.1", room_name="Kitchen")
+    office = SpeakerInfo(ip="192.0.2.2", room_name="Office")
     system = SonosSystem((kitchen, office), ())
 
     assert system.coordinator_for(office) is office
