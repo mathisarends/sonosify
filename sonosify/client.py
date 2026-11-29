@@ -491,7 +491,6 @@ class SpeakerClient:
         services: Sequence[str | EventService] = DEFAULT_SERVICES,
         callback_host: str | None = None,
         callback_port: int = 0,
-        timeout_seconds: int = 300,
     ) -> AsyncGenerator[SonosEvent]:
         self._ensure_open()
         subscription = _EventSubscription(
@@ -500,7 +499,6 @@ class SpeakerClient:
             services=services,
             callback_host=callback_host,
             callback_port=callback_port,
-            timeout_seconds=timeout_seconds,
         )
         self._event_subscriptions.add(subscription)
         try:

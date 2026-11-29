@@ -12,6 +12,10 @@ API, and every break is listed here with its migration.
   in place of the subscription context and its `on()` and `run()` methods.
   Use `contextlib.aclosing()` to end a stream early while keeping the controller
   or client open.
+- Remove the `timeout_seconds` argument from both `watch()` methods. Drop it
+  from existing calls. Sonosify now manages the five-minute subscription and its
+  renewal schedule internally. To bound the wait for an event, use
+  `asyncio.timeout()` around the read.
 - `await controller.speakers()` now returns managed `SpeakerClient` objects.
   Individual room lookups reuse the same clients. For metadata, use
   `system = await controller.discover()` and read `system.speakers`.

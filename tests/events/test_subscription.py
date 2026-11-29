@@ -104,7 +104,7 @@ def fake_http(monkeypatch: pytest.MonkeyPatch) -> _FakeHttpClient:
 
 @pytest.fixture
 def fast_renewals(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(subscription_module, "_MIN_RENEW_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(subscription_module, "_RENEW_INTERVAL_SECONDS", 0.01)
     monkeypatch.setattr(subscription_module, "_RETRY_INTERVAL_SECONDS", 0.01)
     monkeypatch.setattr(subscription_module, "_MAX_RETRY_INTERVAL_SECONDS", 0.02)
 
@@ -217,14 +217,12 @@ async def test_watch_yields_events_and_unsubscribes(
             ip="192.168.1.10",
             services=(EventService.AV_TRANSPORT,),
             callback_host="127.0.0.1",
-            timeout_seconds=60,
         )
     else:
         owner = SpeakerClient("192.168.1.10", port=1401)
         events = owner.watch(
             services=(EventService.AV_TRANSPORT,),
             callback_host="127.0.0.1",
-            timeout_seconds=60,
         )
 
     async with owner, contextlib.aclosing(events):
@@ -236,7 +234,7 @@ async def test_watch_yields_events_and_unsubscribes(
         assert (
             url == f"http://192.168.1.10:{speaker_port}/MediaRenderer/AVTransport/Event"
         )
-        assert headers["TIMEOUT"] == "Second-60"
+        assert headers["TIMEOUT"] == "Second-300"
         await fake_http.notify(_zone_name_body("Kitchen"))
         event = await asyncio.wait_for(first, timeout=2)
         assert isinstance(event, AVTransportEvent)
@@ -295,13 +293,12 @@ async def test_start_fails_when_no_service_accepts_the_subscription(
 async def test_skipped_service_is_not_renewed(
     fake_http: _FakeHttpClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(subscription_module, "_MIN_RENEW_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(subscription_module, "_RENEW_INTERVAL_SECONDS", 0.01)
     fake_http.unimplemented = {"/HTControl/Event"}
 
     async with _EventSubscription(
         "192.168.1.10",
         services=(EventService.HT_CONTROL, EventService.AV_TRANSPORT),
-        timeout_seconds=0,
     ):
         await _until(lambda: bool(fake_http.renewals))
 
@@ -312,27 +309,28 @@ async def test_skipped_service_is_not_renewed(
 async def test_subscriptions_are_renewed_before_they_lapse(
     fake_http: _FakeHttpClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(subscription_module, "_MIN_RENEW_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(subscription_module, "_RENEW_INTERVAL_SECONDS", 0.01)
 
     async with _EventSubscription(
-        "192.168.1.10", services=(EventService.AV_TRANSPORT,), timeout_seconds=0
+        "192.168.1.10", services=(EventService.AV_TRANSPORT,)
     ):
         await _until(lambda: bool(fake_http.renewals))
 
     _, url, headers = fake_http.renewals[0]
     assert url == "http://192.168.1.10:1400/MediaRenderer/AVTransport/Event"
     assert headers["SID"] == "uuid:sub-1"
+    assert headers["TIMEOUT"] == "Second-300"
     assert "CALLBACK" not in headers
 
 
 async def test_rejected_renewal_falls_back_to_a_fresh_subscription(
     fake_http: _FakeHttpClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(subscription_module, "_MIN_RENEW_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(subscription_module, "_RENEW_INTERVAL_SECONDS", 0.01)
     fake_http.renew_status = 412
 
     async with _EventSubscription(
-        "192.168.1.10", services=(EventService.AV_TRANSPORT,), timeout_seconds=0
+        "192.168.1.10", services=(EventService.AV_TRANSPORT,)
     ):
         await _until(lambda: bool(fake_http.renewals))
         await _until(lambda: fake_http.renewals[-1][2]["SID"] != "uuid:sub-1")
@@ -347,7 +345,7 @@ async def test_renewal_loop_survives_transport_errors_and_recovers(
     """A speaker that drops off the network must be picked up again."""
 
     async with _EventSubscription(
-        "192.168.1.10", services=(EventService.AV_TRANSPORT,), timeout_seconds=0
+        "192.168.1.10", services=(EventService.AV_TRANSPORT,)
     ) as subscription:
         await _until(lambda: bool(fake_http.renewals))
         fake_http.failure = httpx2.ConnectError("network is unreachable")
@@ -372,7 +370,7 @@ async def test_renewal_loop_survives_unexpected_errors(
     """Anything but cancellation: a dead task means a silent process forever."""
 
     async with _EventSubscription(
-        "192.168.1.10", services=(EventService.AV_TRANSPORT,), timeout_seconds=0
+        "192.168.1.10", services=(EventService.AV_TRANSPORT,)
     ) as subscription:
         fake_http.failure = RuntimeError("something nobody expected")
         lost = await asyncio.wait_for(anext(subscription), timeout=2)
@@ -391,7 +389,7 @@ async def test_connection_loss_is_reported_once_per_outage(
     fake_http: _FakeHttpClient, fast_renewals: None
 ) -> None:
     async with _EventSubscription(
-        "192.168.1.10", services=(EventService.AV_TRANSPORT,), timeout_seconds=0
+        "192.168.1.10", services=(EventService.AV_TRANSPORT,)
     ) as subscription:
         fake_http.failure = httpx2.ConnectError("network is unreachable")
         first = await asyncio.wait_for(anext(subscription), timeout=2)

@@ -18,7 +18,8 @@ from .services import DEFAULT_SERVICES, EventService, require_service
 
 logger = logging.getLogger("sonosify.events")
 
-_MIN_RENEW_INTERVAL_SECONDS = 15.0
+_SUBSCRIPTION_TIMEOUT_SECONDS = 300
+_RENEW_INTERVAL_SECONDS = _SUBSCRIPTION_TIMEOUT_SECONDS / 2
 _RETRY_INTERVAL_SECONDS = 5.0
 _MAX_RETRY_INTERVAL_SECONDS = 60.0
 
@@ -32,7 +33,6 @@ class _EventSubscription:
         services: Sequence[str | EventService] = DEFAULT_SERVICES,
         callback_host: str | None = None,
         callback_port: int = 0,
-        timeout_seconds: int = 300,
         request_timeout_seconds: float = 15.0,
     ) -> None:
         self._ip = ip
@@ -40,7 +40,6 @@ class _EventSubscription:
         self._services = tuple(require_service(service) for service in services)
         self._callback_host = callback_host
         self._callback_port = callback_port
-        self._timeout_seconds = timeout_seconds
         self._http = httpx2.AsyncClient(timeout=request_timeout_seconds)
         self._events: asyncio.Queue[SonosEvent] = asyncio.Queue()
         self._server: asyncio.AbstractServer | None = None
@@ -197,8 +196,7 @@ class _EventSubscription:
         silent forever. While a service is failing the loop retries with a
         short backoff instead of waiting for the next half-life.
         """
-        interval = max(self._timeout_seconds / 2, _MIN_RENEW_INTERVAL_SECONDS)
-        delay = interval
+        delay = _RENEW_INTERVAL_SECONDS
         retry = _RETRY_INTERVAL_SECONDS
         while True:
             await asyncio.sleep(delay)
@@ -206,7 +204,7 @@ class _EventSubscription:
                 delay = retry
                 retry = min(retry * 2, _MAX_RETRY_INTERVAL_SECONDS)
             else:
-                delay = interval
+                delay = _RENEW_INTERVAL_SECONDS
                 retry = _RETRY_INTERVAL_SECONDS
 
     async def _renew_all(self) -> dict[EventService, Exception]:
@@ -245,13 +243,13 @@ class _EventSubscription:
             service,
             CALLBACK=f"<{self._callback_urls[service]}>",
             NT="upnp:event",
-            TIMEOUT=f"Second-{self._timeout_seconds}",
+            TIMEOUT=f"Second-{_SUBSCRIPTION_TIMEOUT_SECONDS}",
         )
 
     async def _renew(self, service: EventService, sid: str) -> str:
         try:
             return await self._request(
-                service, SID=sid, TIMEOUT=f"Second-{self._timeout_seconds}"
+                service, SID=sid, TIMEOUT=f"Second-{_SUBSCRIPTION_TIMEOUT_SECONDS}"
             )
         except httpx2.HTTPStatusError:
             # 412 once the player has forgotten the SID: start a fresh one.

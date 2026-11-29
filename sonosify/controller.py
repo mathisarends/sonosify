@@ -155,7 +155,6 @@ class SonosController:
         services: Sequence[str | EventService] = DEFAULT_SERVICES,
         callback_host: str | None = None,
         callback_port: int = 0,
-        timeout_seconds: int = 300,
     ) -> AsyncGenerator[SonosEvent]:
         http = self._require_open()
         client = await self.speaker(room, ip=ip)
@@ -164,7 +163,6 @@ class SonosController:
             services=services,
             callback_host=callback_host,
             callback_port=callback_port,
-            timeout_seconds=timeout_seconds,
         )
         async with aclosing(events):
             async for event in events:
