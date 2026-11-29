@@ -21,6 +21,14 @@ API, and every break is listed here with its migration.
   `system = await controller.discover()` and read `system.speakers`.
   The metadata type is now `SpeakerInfo`. The previous names `SonosClient`
   and `Speaker` remain importable as aliases.
+- `SonosController.client()` is now `speaker()` and no longer takes `coordinator`.
+  Use `await controller.speaker(room)` and move `async with` from the speaker to
+  the controller, which must be open for every operation. Speakers keep their
+  room identity; playback, queue, and group volume commands go to the group
+  coordinator automatically.
+- HTTP clients use `httpx2` instead of `httpx`. Pass `httpx2.AsyncClient()` as
+  `http_client` and catch `httpx2` exceptions; the classes of the two packages are
+  distinct. HTTPS now uses the operating system's certificate trust store.
 - `SonosSystem.client()` is deprecated and still targets the coordinator by
   default. Use `await controller.speaker(room)` to control a room. To migrate
   a call that specifically targets the coordinator, pass
