@@ -135,7 +135,7 @@ SonosController(
 | `await discover()` | `SonosSystem` | Refreshes discovery and caches the resulting topology |
 | `await speakers()` | `tuple[SpeakerClient, ...]` | Returns the same managed clients as individual room lookups, in discovery order |
 | `await speaker(room=None, *, ip=None)` | `SpeakerClient` | Resolves and reuses a managed client. Discovers on first named lookup; `ip` skips discovery. Pass either a room or an IP. The handle always represents the selected room. Transport, queue, and group-volume commands automatically use its group coordinator |
-| `watch(room=None, *, ip=None, services=..., callback_host=None, callback_port=0, timeout_seconds=300)` | `AsyncGenerator[SonosEvent]` | Streams live UPnP events for one speaker (see [Live events](#live-events)) |
+| `watch(room=None, *, ip=None, services=...)` | `AsyncGenerator[SonosEvent]` | Streams live UPnP events for one speaker. See [Callback network settings](#callback-network-settings) for network options |
 | `await play(room=None, *, ip=None)` | `None` | Plays through a managed client, reusing its connections |
 | `await pause(room=None, *, ip=None)` | `None` | Pauses through a managed client |
 | `await stop(room=None, *, ip=None)` | `None` | Stops through a managed client |
@@ -574,14 +574,25 @@ async with aclosing(sonos.watch("Kitchen")) as events:
             break
 ```
 
+#### Callback network settings
+
+Both `watch()` methods select the callback server's local IP from the route to
+the speaker. If the speaker reaches your machine through a different network
+interface, pass its local IP as `callback_host`. The speaker must be able to
+connect to that address.
+
+By default, `callback_port=0` lets the operating system pick a free port. Set
+`callback_port` if your firewall needs a known inbound port. Each stream opens
+its own callback server, so simultaneous streams on the same local IP need
+different ports.
+
 #### Renewal and recovery
 
-Subscriptions renew automatically every half of `timeout_seconds`, with a
-minimum interval of 15 seconds. If renewal fails, the stream yields
-`SubscriptionLost` with the affected services and retries with a 5 to 60 second
-backoff. It yields `SubscriptionRestored` once all services are renewing again.
-Re-read any state you need after recovery, since events sent during the outage
-are lost.
+Sonosify requests a five-minute UPnP subscription and schedules renewal every
+150 seconds. If renewal fails, the stream yields `SubscriptionLost` with the
+affected services and retries with a 5 to 60 second backoff. It yields
+`SubscriptionRestored` once all services are renewing again. Re-read any state
+you need after recovery, since events sent during the outage are lost.
 
 ```python
 from sonosify import SubscriptionLost, SubscriptionRestored
