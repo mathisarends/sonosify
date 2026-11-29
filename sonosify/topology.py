@@ -77,6 +77,8 @@ class SonosSystem:
 
     def coordinator_for(self, speaker: Speaker) -> Speaker:
         uid = speaker.coordinator_uid or speaker.uid
+        if not uid:
+            return speaker
         for candidate in self._speakers:
             if candidate.uid == uid:
                 return candidate

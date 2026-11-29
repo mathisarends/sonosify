@@ -30,6 +30,14 @@ class ClipStatus(StrEnum):
     INTERRUPTED = "INTERRUPTED"
 
 
+_TERMINAL_CLIP_STATES = {
+    ClipStatus.DISMISSED,
+    ClipStatus.DONE,
+    ClipStatus.ERROR,
+    ClipStatus.INTERRUPTED,
+}
+
+
 class ClipContentType(StrEnum):
     MPEG = "audio/mpeg"
     WAV = "audio/wav"
@@ -74,3 +82,7 @@ class AudioClip(BaseModel):
     clip_type: ClipType | None = None
     status: ClipStatus | None = None
     error_code: str = ""
+
+    @property
+    def _is_terminal(self) -> bool:
+        return self.status in _TERMINAL_CLIP_STATES

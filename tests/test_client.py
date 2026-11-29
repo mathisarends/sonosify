@@ -1,12 +1,16 @@
 import asyncio
+import json
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import httpx2
 import pytest
+from websockets.asyncio.client import ClientConnection
+from websockets.protocol import State
 
 import sonosify.client as client_module
 import sonosify.clip.player as player_module
+import sonosify.clip.websocket as websocket_module
 from sonosify import (
     AudioClip,
     AudioClipOptions,
@@ -1255,7 +1259,9 @@ async def test_close_releases_http_and_clip_server_if_websocket_close_fails(
         raise RuntimeError("websocket close failed")
 
     monkeypatch.setattr(AudioClipWebSocket, "close", close)
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        AudioClipWebSocket, "subscribe_audio_clips", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(player_module, "AudioClipServer", Server)
 
     client = SonosClient("192.168.1.10", uid="RINCON_1")
@@ -1306,16 +1312,25 @@ async def test_prepare_audio_reuses_identity_subscription_and_server(
 
     server = Server()
     factory = Mock(return_value=server)
-    command = AsyncMock(return_value={})
+    incoming = asyncio.Queue()
+    connection = Mock(spec=ClientConnection)
+    connection.state = State.OPEN
+    connection.send.side_effect = lambda payload: incoming.put_nowait(
+        '[{"success": true}, {}]'
+    )
+    connection.recv.side_effect = incoming.get
+    connect = AsyncMock(return_value=connection)
     monkeypatch.setattr(player_module, "AudioClipServer", factory)
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", command)
+    monkeypatch.setattr(websocket_module, "connect", connect)
 
     async with SonosClient("192.168.1.10", uid="known") as client:
         await asyncio.gather(client.prepare_audio(), client.prepare_audio())
         closed_early = server.closed
 
-    command.assert_awaited_once()
-    assert command.call_args.args[0]["playerId"] == "known"
+    connect.assert_awaited_once()
+    connection.send.assert_awaited_once()
+    header, _ = json.loads(connection.send.await_args.args[0])
+    assert header["command"] == "subscribe" and header["playerId"] == "known"
     factory.assert_called_once()
     assert not closed_early
     assert server.closed

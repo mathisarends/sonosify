@@ -8,6 +8,7 @@ from sonosify import (
     AudioClip,
     AudioClipOptions,
     ClipContentType,
+    ClipStatus,
     SonosClient,
     streaming_wav_header,
 )
@@ -19,7 +20,7 @@ _OPTIONS = AudioClipOptions(app_id="test")
 class _Stream:
     def __init__(self) -> None:
         self.writes: list[bytes] = []
-        self.ended = False
+        self.ended = asyncio.Event()
         self.aborted = False
         self.closed = False
         self.abort_error: Exception | None = None
@@ -29,9 +30,10 @@ class _Stream:
         self.writes.append(data)
 
     async def end(self) -> None:
-        self.ended = True
+        self.ended.set()
 
-    async def wait_until_finished(self) -> AudioClip:
+    async def _wait_for_loaded_clip(self) -> AudioClip:
+        await self.ended.wait()
         return self.clip
 
     async def abort(self) -> None:
@@ -75,7 +77,7 @@ async def test_play_pcm_wraps_arbitrary_chunks_and_owns_stream(stream: _Stream) 
 
     assert result is stream.clip
     assert stream.writes == [streaming_wav_header(24_000), b"a", b"bcd"]
-    assert stream.ended and stream.closed and not stream.aborted
+    assert stream.ended.is_set() and stream.closed and not stream.aborted
 
 
 async def test_play_pcm_prebuffers_the_header_and_whole_frames(
@@ -275,3 +277,79 @@ async def test_failed_command_removes_the_hosted_audio(
             )
 
     assert server.clips == {}
+
+
+@pytest.mark.parametrize("status", [ClipStatus.DISMISSED, ClipStatus.ERROR])
+@pytest.mark.parametrize("prebuffer_seconds", [0, 0.001])
+@pytest.mark.parametrize("terminal_in_load", [True, False])
+async def test_play_pcm_returns_terminal_status_with_full_queue(
+    monkeypatch: pytest.MonkeyPatch,
+    status: ClipStatus,
+    prebuffer_seconds: float,
+    terminal_in_load: bool,
+) -> None:
+    queue_full = asyncio.Event()
+    clip = AudioClip(
+        id="early",
+        name="pcm",
+        app_id="test",
+        status=status if terminal_in_load else None,
+    )
+    commands = []
+
+    async def subscribe(self, player_id):
+        pass
+
+    async def command(self, header, options):
+        commands.append(header["command"])
+        return clip.model_dump(by_alias=True)
+
+    async def terminal(self, clip_id, *, timeout_seconds=None):
+        assert not terminal_in_load
+        await asyncio.wait_for(queue_full.wait(), timeout=1)
+        return clip.model_copy(update={"status": status})
+
+    async def chunks():
+        for index in range(40):
+            if index == 31:
+                queue_full.set()
+            yield bytes(960)
+        pytest.fail("producer continued after the queue filled")
+
+    # The player acknowledges the load but never requests the HTTP body.
+    monkeypatch.setattr(AudioClipWebSocket, "subscribe_audio_clips", subscribe)
+    monkeypatch.setattr(AudioClipWebSocket, "send_command", command)
+    monkeypatch.setattr(AudioClipWebSocket, "wait_for_audio_clip", terminal)
+    async with SonosClient("127.0.0.1", uid="RINCON_1") as client:
+        result = await client.play_pcm(
+            chunks(),
+            options=_OPTIONS,
+            sample_rate=24_000,
+            prebuffer_seconds=prebuffer_seconds,
+            timeout_seconds=2,
+        )
+    assert result.status is status
+    assert commands == ["loadAudioClip"]
+
+
+@pytest.mark.usefixtures("stream_factory")
+async def test_pcm_source_starts_before_header_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch, stream: _Stream
+) -> None:
+    started = asyncio.Event()
+    write = stream.write
+    header = streaming_wav_header(24_000)
+
+    async def delayed_write(data):
+        if data == header:
+            await asyncio.wait_for(started.wait(), timeout=1)
+        await write(data)
+
+    async def chunks():
+        started.set()
+        yield b"ab"
+
+    monkeypatch.setattr(stream, "write", delayed_write)
+    async with SonosClient("127.0.0.1", uid="RINCON_1") as client:
+        await client.play_pcm(chunks(), options=_OPTIONS, sample_rate=24_000)
+    assert stream.writes == [header, b"ab"]
