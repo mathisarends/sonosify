@@ -21,11 +21,14 @@ from sonosify import (
     Favorite,
     LocalAPIError,
     NetworkError,
+    PlayMode,
     PositionInfo,
     RepeatMode,
     SpeakerClient,
     SpeakerInfo,
     TransportInfo,
+    TransportState,
+    UnsupportedFeatureError,
 )
 from sonosify.clip.websocket import AudioClipWebSocket
 
@@ -672,14 +675,14 @@ async def test_play_uri_without_radio_sends_empty_metadata(
 
 async def test_open_plays_favorite_directly(recorder: _RecordingSoap) -> None:
     client = SpeakerClient("192.168.1.10")
-    favorite = Favorite(title="Jazz", uri="x-rincon-cpcontainer:1", metadata="<meta/>")
+    favorite = Favorite(title="Jazz", uri="x-sonosapi-stream:1", metadata="<meta/>")
 
     position = await client.open(favorite)
 
     assert position is None
     actions = [call[2] for call in recorder.calls]
     assert actions == ["SetAVTransportURI", "Play"]
-    assert recorder.calls[0][3]["CurrentURI"] == "x-rincon-cpcontainer:1"
+    assert recorder.calls[0][3]["CurrentURI"] == "x-sonosapi-stream:1"
 
 
 async def test_open_falls_back_to_play_uri_for_plain_string(
@@ -885,8 +888,14 @@ async def test_group_volume_get_set_and_adjust(recorder: _RecordingSoap) -> None
     set_call = next(call for call in recorder.calls if call[2] == "SetGroupVolume")
     assert set_call[3]["DesiredVolume"] == "0"
 
-    new_volume = await client.adjust_group_volume(5)
+    recorder._responses["SetRelativeGroupVolume"] = {"NewVolume": "25"}
+    new_volume = await client.adjust_group_volume(500)
     assert new_volume == 25
+    assert [call[2] for call in recorder.calls[-2:]] == [
+        "SnapshotGroupVolume",
+        "SetRelativeGroupVolume",
+    ]
+    assert recorder.calls[-1][3]["Adjustment"] == "100"
     for endpoint, service, _, args in recorder.calls:
         assert (
             endpoint
@@ -959,7 +968,7 @@ async def test_now_playing_assembles_playback_state(recorder: _RecordingSoap) ->
 
     playback = await client.now_playing()
 
-    assert playback.state == "PLAYING"
+    assert playback.state is TransportState.PLAYING
     assert playback.relative_time == "0:01:00"
     assert playback.track_duration == "0:03:30"
     assert playback.track is not None
@@ -1014,7 +1023,7 @@ async def test_favorites_parses_browse_response(recorder: _RecordingSoap) -> Non
 
 async def test_open_favorite_sets_uri_and_plays(recorder: _RecordingSoap) -> None:
     client = SpeakerClient("192.168.1.10")
-    favorite = Favorite(title="Jazz", uri="x-rincon-cpcontainer:1", metadata="<meta/>")
+    favorite = Favorite(title="Jazz", uri="x-sonosapi-stream:1", metadata="<meta/>")
 
     await client.open_favorite(favorite)
 
@@ -1324,3 +1333,80 @@ async def test_prepare_audio_reuses_identity_subscription_and_server(
     factory.assert_called_once()
     assert not closed_early
     assert server.closed
+
+
+async def test_play_mode_is_typed_in_both_directions(recorder: _RecordingSoap) -> None:
+    recorder._responses["GetTransportSettings"] = {"PlayMode": "SHUFFLE"}
+    client = SpeakerClient("192.168.1.10")
+
+    assert await client.get_play_mode() is PlayMode.SHUFFLE
+    await client.set_play_mode("repeat_all")
+
+    assert recorder.calls[-1][3]["NewPlayMode"] == "REPEAT_ALL"
+    with pytest.raises(ValueError, match="PlayMode"):
+        await client.set_play_mode("bogus")
+
+
+async def test_get_play_mode_rejects_an_unknown_mode(recorder: _RecordingSoap) -> None:
+    recorder._responses["GetTransportSettings"] = {"PlayMode": "BOGUS"}
+    client = SpeakerClient("192.168.1.10")
+
+    with pytest.raises(LocalAPIError, match="BOGUS"):
+        await client.get_play_mode()
+
+
+@pytest.mark.parametrize("next_", [False, True])
+async def test_favorite_without_audio_never_reaches_the_player(
+    recorder: _RecordingSoap, next_: bool
+) -> None:
+    client = SpeakerClient("192.168.1.10")
+
+    with pytest.raises(UnsupportedFeatureError, match="shortcut"):
+        await client.open(Favorite(title="Podcasts", uri=""), next_=next_)
+
+    assert recorder.calls == []
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "x-rincon-cpcontainer:1",
+        "x-rincon-playlist:RINCON_1#A:ALBUM/Album",
+        "file:///jffs/settings/savedqueues.rsq#1",
+    ],
+)
+async def test_open_favorite_plays_containers_from_the_queue(
+    recorder: _RecordingSoap, uri: str
+) -> None:
+    recorder._responses["AddURIToQueue"] = {"FirstTrackNumberEnqueued": "3"}
+    client = SpeakerClient("192.168.1.10", uid="RINCON_1")
+
+    await client.open_favorite(Favorite(title="Mix", uri=uri, metadata="<meta/>"))
+
+    assert [call[2] for call in recorder.calls] == [
+        "AddURIToQueue",
+        "SetAVTransportURI",
+        "Seek",
+        "Play",
+    ]
+    assert recorder.calls[0][3]["EnqueuedURIMetaData"] == "<meta/>"
+    assert recorder.calls[2][3]["Target"] == "3"
+
+
+async def test_play_audio_clip_rejects_a_malformed_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        AudioClipWebSocket, "send_command", AsyncMock(return_value={"id": "clip-1"})
+    )
+    client = SpeakerClient("192.168.1.10", uid="RINCON_1")
+
+    with pytest.raises(LocalAPIError, match="invalid audio clip"):
+        await client.play_audio_clip(options=_CLIP_OPTIONS)
+
+
+def test_room_name_is_known_without_asking_the_player() -> None:
+    speaker = SpeakerInfo(ip="192.168.1.10", room_name="Kitchen")
+
+    assert SpeakerClient.from_speaker(speaker).room_name == "Kitchen"
+    assert SpeakerClient("192.168.1.10").room_name == ""

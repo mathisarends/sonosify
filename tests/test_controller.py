@@ -10,9 +10,11 @@ import sonosify.controller as controller_module
 from sonosify import (
     AudioClipOptions,
     DiscoveryError,
+    NetworkError,
     SonosController,
     SonosSystem,
     SpeakerInfo,
+    UPnPError,
 )
 from sonosify.clip.websocket import AudioClipWebSocket
 
@@ -368,7 +370,11 @@ async def test_room_handles_route_transport_but_keep_volume_clips_and_grouping_l
         assert clip_players == ["o"]
         calls.clear()
         await room.set_group_volume(25)
-        assert kitchen.ip in calls[0][0]
+        # Regrouping expires the topology; the fake player cannot report a new one.
+        assert [(endpoint.split("/")[2], action) for endpoint, action, _ in calls] == [
+            (f"{office.ip}:1400", "GetZoneGroupState"),
+            (f"{kitchen.ip}:1400", "SetGroupVolume"),
+        ]
         await sonos.discover()
         calls.clear()
         await room.play()
@@ -428,3 +434,172 @@ async def test_pending_subscription_does_not_block_lookups_and_is_cancelled_on_c
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(pending, timeout=1)
     assert cancelled.is_set()
+
+
+class _Players:
+    """Two rooms whose grouping changes behind the controller's back."""
+
+    def __init__(self) -> None:
+        self.kitchen = SpeakerInfo(ip="192.168.1.10", room_name="Kitchen", uid="k")
+        self.office = SpeakerInfo(
+            ip="192.168.1.11", room_name="Office", uid="o", coordinator_uid="k"
+        )
+        self.office_coordinator = "k"
+        self.office_name = "Office"
+        self.failure: Exception | None = None
+        self.read: asyncio.Event | None = None
+        self.calls: list[tuple[str, str]] = []
+
+    @property
+    def topology_reads(self) -> int:
+        return sum(action == "GetZoneGroupState" for _, action in self.calls)
+
+    async def discover(self, **kwargs: object) -> SonosSystem:
+        return SonosSystem((self.kitchen, self.office), ())
+
+    async def soap(self, http, endpoint, service, action, args) -> dict[str, str]:
+        self.calls.append((httpx2.URL(endpoint).host, action))
+        if action != "GetZoneGroupState":
+            return {}
+        if self.read is not None:
+            await self.read.wait()
+        if self.failure is not None:
+            raise self.failure
+        return {"ZoneGroupState": self._zone_group_state()}
+
+    def _zone_group_state(self) -> str:
+        members = {"k": "", "o": ""}
+        for player, coordinator, name in (
+            (self.kitchen, "k", "Kitchen"),
+            (self.office, self.office_coordinator, self.office_name),
+        ):
+            members[coordinator] += (
+                f'<ZoneGroupMember UUID="{player.uid}" ZoneName="{name}" '
+                f'Location="http://{player.ip}:1400/xml/device_description.xml"/>'
+            )
+        groups = "".join(
+            f'<ZoneGroup Coordinator="{uid}" ID="{uid}:1">{xml}</ZoneGroup>'
+            for uid, xml in members.items()
+            if xml
+        )
+        return f"<ZoneGroupState><ZoneGroups>{groups}</ZoneGroups></ZoneGroupState>"
+
+
+@pytest.fixture
+def players(monkeypatch: pytest.MonkeyPatch) -> _Players:
+    players = _Players()
+    monkeypatch.setattr(controller_module, "discover", players.discover)
+    monkeypatch.setattr(client_module, "soap_call", players.soap)
+    return players
+
+
+@pytest.fixture
+def expired_topology(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(controller_module, "_TOPOLOGY_MAX_AGE_SECONDS", 0.0)
+
+
+async def test_fresh_topology_is_not_read_again(players: _Players) -> None:
+    async with SonosController() as sonos:
+        office = await sonos.speaker("Office")
+        await office.pause()
+        await office.play()
+
+    assert players.calls == [
+        (players.kitchen.ip, "Pause"),
+        (players.kitchen.ip, "Play"),
+    ]
+
+
+async def test_external_group_change_redirects_transport(
+    players: _Players, expired_topology: None
+) -> None:
+    async with SonosController() as sonos:
+        office = await sonos.speaker("Office")
+        players.office_coordinator = "o"
+        players.office_name = "Study"
+        await office.pause()
+        assert sonos.system.find("Study").coordinator_uid == "o"
+        assert office.room_name == "Study"
+
+    assert players.calls == [
+        (players.office.ip, "GetZoneGroupState"),
+        (players.office.ip, "Pause"),
+    ]
+
+
+async def test_concurrent_commands_share_one_topology_read(players: _Players) -> None:
+    async with SonosController() as sonos:
+        office = await sonos.speaker("Office")
+        await office.unjoin()
+        players.office_coordinator = "o"
+        await asyncio.gather(office.play(), office.next(), office.get_group_volume())
+
+    assert players.topology_reads == 1
+    assert {host for host, _ in players.calls} == {players.office.ip}
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_regrouping_expires_the_topology(
+    players: _Players, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    async def soap(http, endpoint, service, action, args) -> dict[str, str]:
+        response = await players.soap(http, endpoint, service, action, args)
+        if fails and action == "BecomeCoordinatorOfStandaloneGroup":
+            raise NetworkError("response lost")
+        return response
+
+    monkeypatch.setattr(client_module, "soap_call", soap)
+
+    async with SonosController() as sonos:
+        office = await sonos.speaker("Office")
+        players.office_coordinator = "o"
+        if fails:
+            with pytest.raises(NetworkError):
+                await office.unjoin()
+        else:
+            await office.unjoin()
+        await office.play()
+
+    assert players.calls[-1] == (players.office.ip, "Play")
+
+
+async def test_group_change_during_a_topology_read_expires_its_result(
+    players: _Players,
+) -> None:
+    async with SonosController() as sonos:
+        office = await sonos.speaker("Office")
+        await office.unjoin()
+        players.read = asyncio.Event()
+        pending = asyncio.create_task(office.play())
+        while not players.topology_reads:
+            await asyncio.sleep(0)
+        await office.unjoin()
+        players.read.set()
+        await asyncio.wait_for(pending, timeout=1)
+        players.office_coordinator = "o"
+        await office.pause()
+
+    assert players.calls[-1] == (players.office.ip, "Pause")
+
+
+async def test_unreachable_room_does_not_send_commands_elsewhere(
+    players: _Players, expired_topology: None
+) -> None:
+    async with SonosController() as sonos:
+        office = await sonos.speaker("Office")
+        players.failure = NetworkError("unreachable")
+        with pytest.raises(NetworkError):
+            await office.pause()
+
+    assert players.calls == [(players.office.ip, "GetZoneGroupState")]
+
+
+async def test_unreadable_topology_keeps_the_known_one(
+    players: _Players, expired_topology: None
+) -> None:
+    async with SonosController() as sonos:
+        office = await sonos.speaker("Office")
+        players.failure = UPnPError("501", "Action Failed")
+        await office.pause()
+
+    assert players.calls[-1] == (players.kitchen.ip, "Pause")

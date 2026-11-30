@@ -1,6 +1,7 @@
 from sonosify import Favorite, Track
 from sonosify.didl import (
     parse_favorites,
+    parse_queue,
     parse_track_metadata,
     radio_metadata,
     radio_uri,
@@ -107,3 +108,48 @@ def test_radio_metadata_escapes_title_and_uri() -> None:
     assert "Rock &amp; Roll" in metadata
     assert "http://stream?a=1&amp;b=2" in metadata
     assert "audioBroadcast" in metadata
+
+
+def test_parse_favorites_prefers_the_embedded_playback_metadata() -> None:
+    xml = (
+        '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" '
+        'xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" '
+        'xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">'
+        "<item><dc:title>Jazz FM</dc:title><res>x-rincon:1</res>"
+        "<r:resMD>&lt;DIDL-Lite&gt;Jazz &amp;amp; Blues&lt;/DIDL-Lite&gt;</r:resMD>"
+        "</item></DIDL-Lite>"
+    )
+
+    (favorite,) = parse_favorites(xml)
+
+    assert favorite.metadata == "<DIDL-Lite>Jazz &amp; Blues</DIDL-Lite>"
+
+
+def test_parse_queue_reads_complete_tracks() -> None:
+    xml = (
+        '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" '
+        'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" '
+        'xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">'
+        '<item><dc:title>Song</dc:title><res duration="0:03:00">x-1</res>'
+        "<dc:creator>Artist</dc:creator><upnp:album>Album</upnp:album>"
+        "<upnp:albumArtURI>/art</upnp:albumArtURI></item>"
+        "<item><dc:title>Bare</dc:title></item></DIDL-Lite>"
+    )
+
+    assert parse_queue(xml, first_position=11) == [
+        Track(
+            title="Song",
+            creator="Artist",
+            album="Album",
+            uri="x-1",
+            album_art_uri="/art",
+            duration="0:03:00",
+            position=11,
+        ),
+        Track(title="Bare", position=12),
+    ]
+
+
+def test_parse_queue_returns_empty_for_empty_or_invalid_input() -> None:
+    assert parse_queue("", first_position=1) == []
+    assert parse_queue("<not valid xml", first_position=1) == []

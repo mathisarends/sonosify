@@ -5,13 +5,30 @@ description = "Programmatic Python API for discovering and controlling Sonos spe
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
+keywords = ["sonos", "upnp", "ssdp", "async", "home-automation", "smart-home"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Home Automation",
+    "Topic :: Multimedia :: Sound/Audio :: Players",
+    "Typing :: Typed",
+]
 requires-python = ">=3.13"
 dependencies = [
     "httpx2>=2.16.0",
     "pydantic>=2.13.4",
-    "pydantic-settings>=2.14.2",
     "websockets>=15.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/mathisarends/sonosify"
+Changelog = "https://github.com/mathisarends/sonosify/blob/main/CHANGELOG.md"
+Issues = "https://github.com/mathisarends/sonosify/issues"
 
 [build-system]
 requires = ["hatchling"]
@@ -21,14 +38,17 @@ build-backend = "hatchling.build"
 packages = ["sonosify"]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/.agents"]
+exclude = ["/.agents", "/static"]
 
 [dependency-groups]
 dev = [
+    "mypy>=1.18",
     "pre-commit>=4.0",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.0",
     "pytest-cov>=7.1.0",
+    # Only the scripts in examples/ read their configuration from the environment.
+    "pydantic-settings>=2.14.2",
     "ruff>=0.14.0",
     "smelt-cli==0.21.0",
 ]
@@ -37,6 +57,14 @@ dev = [
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
+# A hanging test fails with the stack of every thread instead of stalling CI.
+faulthandler_timeout = 60
+faulthandler_exit_on_timeout = true
+
+[tool.mypy]
+files = ["sonosify"]
+strict = true
+plugins = ["pydantic.mypy"]
 
 [tool.ruff]
 target-version = "py313"

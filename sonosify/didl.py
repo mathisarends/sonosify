@@ -24,15 +24,25 @@ def parse_track_metadata(
     item = _find_element(root, "item")
     if item is None:
         item = root
-    return Track(
-        title=_element_text(item, "title"),
-        creator=_element_text(item, "creator"),
-        album=_element_text(item, "album"),
-        uri=uri or _element_text(item, "res"),
-        album_art_uri=_element_text(item, "albumArtURI"),
-        duration=duration,
-        position=position,
-    )
+    return _track(item, uri=uri, duration=duration, position=position)
+
+
+def parse_queue(metadata: str, *, first_position: int) -> list[Track]:
+    if not metadata:
+        return []
+
+    try:
+        root = ElementTree.fromstring(metadata)
+    except ElementTree.ParseError:
+        return []
+
+    items = (item for item in root.iter() if _local_name(item.tag) == "item")
+    tracks = []
+    for position, item in enumerate(items, start=first_position):
+        resource = _find_element(item, "res")
+        duration = "" if resource is None else resource.get("duration", "")
+        tracks.append(_track(item, uri="", duration=duration, position=position))
+    return tracks
 
 
 def parse_favorites(metadata: str) -> list[Favorite]:
@@ -52,7 +62,10 @@ def parse_favorites(metadata: str) -> list[Favorite]:
             Favorite(
                 title=_element_text(item, "title"),
                 uri=_element_text(item, "res"),
-                metadata=ElementTree.tostring(item, encoding="unicode"),
+                # The item describes the favorites list entry; the metadata the
+                # player needs to start the favorite is embedded in it.
+                metadata=_element_text(item, "resMD")
+                or ElementTree.tostring(item, encoding="unicode"),
                 album_art_uri=_element_text(item, "albumArtURI"),
             )
         )
@@ -84,4 +97,18 @@ def radio_metadata(title: str, uri: str) -> str:
         f'<res protocolInfo="x-rincon-mp3radio:*:*:*">{safe_uri}</res>'
         "</item>"
         "</DIDL-Lite>"
+    )
+
+
+def _track(
+    item: ElementTree.Element, *, uri: str, duration: str, position: int | None
+) -> Track:
+    return Track(
+        title=_element_text(item, "title"),
+        creator=_element_text(item, "creator"),
+        album=_element_text(item, "album"),
+        uri=uri or _element_text(item, "res"),
+        album_art_uri=_element_text(item, "albumArtURI"),
+        duration=duration,
+        position=position,
     )

@@ -171,3 +171,17 @@ async def test_audio_stream_socket_disables_nagle(
 
     assert response.content == b"pcm"
     assert nodelay
+
+
+async def test_clip_server_starts_without_a_dns_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookups: list[str] = []
+    monkeypatch.setattr(socket, "getfqdn", lookups.append)
+
+    server = AudioClipServer(host="127.0.0.1")
+    port = server.port
+    await asyncio.to_thread(server.close)
+
+    assert port > 0
+    assert lookups == []

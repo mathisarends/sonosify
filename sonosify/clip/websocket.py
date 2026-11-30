@@ -118,7 +118,7 @@ class AudioClipWebSocket:
     ) -> _JsonObject:
         payload = json.dumps([dict(command), {} if options is None else dict(options)])
         loop = asyncio.get_running_loop()
-        response = loop.create_future()
+        response: asyncio.Future[_JsonObject] = loop.create_future()
         self._pending_response = response
         try:
             async with asyncio.timeout(self._timeout_seconds):

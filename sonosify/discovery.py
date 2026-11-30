@@ -46,9 +46,32 @@ async def discover(
     household = await _query_household(speakers, timeout_seconds)
     if household is None:
         household = _Household(speakers, _groups_from_speakers(speakers))
+    return _system(household, timeout_seconds, include_invisible=include_invisible)
+
+
+async def _regrouped(
+    system: SonosSystem, client: SpeakerClient, *, include_invisible: bool
+) -> SonosSystem | None:
+    """Read the current topology from one player, without searching the network."""
+    state = await client.get_zone_group_state()
+    household = _parse_household(state, _by_uid(system.speakers))
+    if household is None:
+        return None
+    return _system(
+        household, system.timeout_seconds, include_invisible=include_invisible
+    )
+
+
+def _system(
+    household: _Household, timeout_seconds: float, *, include_invisible: bool
+) -> SonosSystem:
     if not include_invisible:
         household = _without_invisible(household)
     return SonosSystem(household.speakers, household.groups, timeout_seconds)
+
+
+def _by_uid(speakers: tuple[SpeakerInfo, ...]) -> dict[str, SpeakerInfo]:
+    return {speaker.uid: speaker for speaker in speakers if speaker.uid}
 
 
 async def _speakers_from_locations(
@@ -92,7 +115,7 @@ def _speaker_from_device_xml(location: str, xml_text: str) -> SpeakerInfo:
 async def _query_household(
     speakers: tuple[SpeakerInfo, ...], timeout_seconds: float
 ) -> _Household | None:
-    by_uid = {speaker.uid: speaker for speaker in speakers if speaker.uid}
+    by_uid = _by_uid(speakers)
     for speaker in speakers:
         try:
             async with SpeakerClient.from_speaker(

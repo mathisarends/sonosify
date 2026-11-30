@@ -19,16 +19,18 @@ from .clip.player import _AudioClipPlayer
 from .clip.websocket import AudioClipWebSocket
 from .didl import (
     parse_favorites,
+    parse_queue,
     parse_track_metadata,
     radio_metadata,
     radio_uri,
 )
-from .errors import LocalAPIError, NetworkError
+from .errors import LocalAPIError, NetworkError, UnsupportedFeatureError
 from .events import DEFAULT_SERVICES, EventService, SonosEvent
 from .events.subscription import _EventSubscription
 from .models import (
     Favorite,
     PlaybackState,
+    PlayMode,
     PositionInfo,
     RepeatMode,
     SpeakerInfo,
@@ -42,6 +44,13 @@ from .soap import soap_call
 
 DEFAULT_TIMEOUT_SECONDS = 15.0
 
+# Playlists and albums hold tracks; a player only accepts them through its queue.
+_CONTAINER_URI_PREFIXES = (
+    "x-rincon-cpcontainer:",
+    "x-rincon-playlist:",
+    "file:///jffs/settings/savedqueues.rsq#",
+)
+
 
 class SpeakerClient:
     def __init__(
@@ -50,20 +59,26 @@ class SpeakerClient:
         *,
         port: int = 1400,
         uid: str = "",
+        room_name: str = "",
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         http_client: httpx2.AsyncClient | None = None,
         resolve_transport: Callable[[], Awaitable[SpeakerClient]] | None = None,
+        on_group_change: Callable[[], None] | None = None,
     ) -> None:
         """Control the player at ``ip``.
 
         ``resolve_transport`` returns the client of the current group coordinator,
         which receives transport, queue and group-volume commands. Without it the
-        player addresses itself.
+        player addresses itself. ``on_group_change`` runs whenever that coordinator
+        may have changed.
         """
         self._ip = ip
         self._port = port
         self._uid = uid
+        self._room_name = room_name
+        self._timeout_seconds = timeout_seconds
         self._resolve_transport = resolve_transport
+        self._on_group_change = on_group_change
         self._close_lock = asyncio.Lock()
         self._closed = False
         self._owns_client = http_client is None
@@ -95,14 +110,17 @@ class SpeakerClient:
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         http_client: httpx2.AsyncClient | None = None,
         resolve_transport: Callable[[], Awaitable[SpeakerClient]] | None = None,
+        on_group_change: Callable[[], None] | None = None,
     ) -> Self:
         return cls(
             speaker.ip,
             port=speaker.port,
             uid=speaker.uid,
+            room_name=speaker.room_name,
             timeout_seconds=timeout_seconds,
             http_client=http_client,
             resolve_transport=resolve_transport,
+            on_group_change=on_group_change,
         )
 
     @property
@@ -120,6 +138,14 @@ class SpeakerClient:
     @property
     def uid(self) -> str:
         return self._uid
+
+    @property
+    def room_name(self) -> str:
+        """Room name as of the last discovery, or empty without one.
+
+        ``get_room_name()`` asks the player instead.
+        """
+        return self._room_name
 
     @property
     def is_closed(self) -> bool:
@@ -228,21 +254,26 @@ class SpeakerClient:
         """Seek to an ``H:MM:SS`` position within the current track."""
         await self._av_transport("Seek", Unit="REL_TIME", Target=position)
 
-    async def get_play_mode(self) -> str:
+    async def get_play_mode(self) -> PlayMode:
         result = await self._av_transport("GetTransportSettings")
-        return result.get("PlayMode", "NORMAL")
+        mode = result.get("PlayMode", PlayMode.NORMAL)
+        try:
+            return PlayMode(mode)
+        except ValueError as exc:
+            raise LocalAPIError(f"player reported unknown play mode {mode!r}") from exc
 
-    async def set_play_mode(self, mode: str) -> None:
-        await self._av_transport("SetPlayMode", NewPlayMode=mode.upper())
+    async def set_play_mode(self, mode: PlayMode | str) -> None:
+        mode = PlayMode(mode.upper())
+        await self._av_transport("SetPlayMode", NewPlayMode=mode.value)
 
-    async def set_shuffle(self, enabled: bool) -> str:
+    async def set_shuffle(self, enabled: bool) -> PlayMode:
         current = await self.get_play_mode()
         repeat = _repeat_from_play_mode(current)
         mode = _play_mode(enabled, repeat)
         await self.set_play_mode(mode)
         return mode
 
-    async def set_repeat(self, repeat: RepeatMode | str) -> str:
+    async def set_repeat(self, repeat: RepeatMode | str) -> PlayMode:
         repeat = RepeatMode(repeat)
         current = await self.get_play_mode()
         mode = _play_mode(current.startswith("SHUFFLE"), repeat)
@@ -282,6 +313,7 @@ class SpeakerClient:
     ) -> int | None:
         if next_:
             if isinstance(value, Favorite):
+                _require_playable(value)
                 return await self.enqueue_uri(
                     value.uri, metadata=value.metadata, next_=True
                 )
@@ -360,9 +392,13 @@ class SpeakerClient:
         await self._group_rendering("SetGroupVolume", DesiredVolume=str(volume))
 
     async def adjust_group_volume(self, delta: int) -> int:
-        volume = max(0, min(100, await self.get_group_volume() + delta))
-        await self.set_group_volume(volume)
-        return volume
+        # The player scales its rooms by the proportions of the last snapshot, which
+        # are outdated once a single room changed its volume.
+        await self._group_rendering("SnapshotGroupVolume")
+        result = await self._group_rendering(
+            "SetRelativeGroupVolume", Adjustment=str(max(-100, min(100, delta)))
+        )
+        return int(result["NewVolume"])
 
     async def get_mute(self) -> bool:
         result = await self._rendering("GetMute", Channel="Master")
@@ -411,7 +447,7 @@ class SpeakerClient:
             position=position.track,
         )
         return PlaybackState(
-            state=transport.state.value if transport.state else "",
+            state=transport.state,
             track=track,
             relative_time=position.relative_time,
             absolute_time=position.absolute_time,
@@ -428,19 +464,7 @@ class SpeakerClient:
             RequestedCount=str(count),
             SortCriteria="",
         )
-        tracks = []
-        for index, favorite in enumerate(
-            parse_favorites(result.get("Result", "")), start=start + 1
-        ):
-            tracks.append(
-                Track(
-                    title=favorite.title,
-                    uri=favorite.uri,
-                    album_art_uri=favorite.album_art_uri,
-                    position=index,
-                )
-            )
-        return tracks
+        return parse_queue(result.get("Result", ""), first_position=start + 1)
 
     async def clear_queue(self) -> None:
         await self._av_transport("RemoveAllTracksFromQueue")
@@ -461,6 +485,16 @@ class SpeakerClient:
         return parse_favorites(result.get("Result", ""))
 
     async def open_favorite(self, favorite: Favorite) -> None:
+        """Play a favorite now.
+
+        Playlists and albums are appended to the queue and played from there.
+        Favorites that are mere shortcuts into a music service have no audio of their
+        own and raise ``UnsupportedFeatureError``.
+        """
+        _require_playable(favorite)
+        if favorite.uri.startswith(_CONTAINER_URI_PREFIXES):
+            await self.enqueue_uri(favorite.uri, metadata=favorite.metadata, play=True)
+            return
         await self._av_transport(
             "SetAVTransportURI",
             CurrentURI=favorite.uri,
@@ -470,20 +504,14 @@ class SpeakerClient:
 
     async def join(self, coordinator: SpeakerInfo | str) -> None:
         coordinator_uid = self._source_uid(coordinator)
-        await self._soap(
-            _UPnPService.AV_TRANSPORT,
+        await self._regroup(
             "SetAVTransportURI",
-            InstanceID="0",
             CurrentURI=f"x-rincon:{coordinator_uid}",
             CurrentURIMetaData="",
         )
 
     async def unjoin(self) -> None:
-        await self._soap(
-            _UPnPService.AV_TRANSPORT,
-            "BecomeCoordinatorOfStandaloneGroup",
-            InstanceID="0",
-        )
+        await self._regroup("BecomeCoordinatorOfStandaloneGroup")
 
     async def watch(
         self,
@@ -499,6 +527,10 @@ class SpeakerClient:
             services=services,
             callback_host=callback_host,
             callback_port=callback_port,
+            request_timeout_seconds=self._timeout_seconds,
+            locate_coordinator=(
+                None if self._resolve_transport is None else self._locate_coordinator
+            ),
         )
         self._event_subscriptions.add(subscription)
         try:
@@ -546,6 +578,22 @@ class SpeakerClient:
         if self._resolve_transport is None:
             return self
         return await self._resolve_transport()
+
+    async def _locate_coordinator(self) -> tuple[str, int]:
+        self._group_changed()
+        transport = await self._transport_client()
+        return transport.ip, transport.port
+
+    def _group_changed(self) -> None:
+        if self._on_group_change is not None:
+            self._on_group_change()
+
+    async def _regroup(self, action: str, **args: object) -> None:
+        try:
+            await self._soap(_UPnPService.AV_TRANSPORT, action, InstanceID="0", **args)
+        finally:
+            # A failed or cancelled request may still have reached the player.
+            self._group_changed()
 
     async def _av_transport(self, action: str, **args: object) -> dict[str, str]:
         transport = await self._transport_client()
@@ -606,3 +654,10 @@ class SpeakerClient:
 
 
 SonosClient = SpeakerClient
+
+
+def _require_playable(favorite: Favorite) -> None:
+    if not favorite.uri:
+        raise UnsupportedFeatureError(
+            f"favorite {favorite.title!r} is a shortcut without playable audio"
+        )

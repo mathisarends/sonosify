@@ -1,5 +1,7 @@
 import asyncio
 import functools
+import logging
+import time
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import AsyncExitStack, aclosing
 from typing import Self
@@ -7,10 +9,17 @@ from typing import Self
 import httpx2
 
 from .client import DEFAULT_TIMEOUT_SECONDS, SpeakerClient
-from .discovery import _DEFAULT_DISCOVERY_TIMEOUT_SECONDS, discover
+from .discovery import _DEFAULT_DISCOVERY_TIMEOUT_SECONDS, _regrouped, discover
+from .errors import LocalAPIError, UPnPError
 from .events import DEFAULT_SERVICES, EventService, SonosEvent
 from .models import SpeakerInfo
 from .topology import SonosSystem
+
+logger = logging.getLogger(__name__)
+
+# Groups also change from outside, such as in the Sonos app. This bounds how long a
+# command can still go to the previous coordinator.
+_TOPOLOGY_MAX_AGE_SECONDS = 5.0
 
 
 class SonosController:
@@ -25,6 +34,9 @@ class SonosController:
         self._discovery_timeout_seconds = discovery_timeout_seconds
         self._include_invisible = include_invisible
         self._system: SonosSystem | None = None
+        self._topology_expires_at = 0.0
+        self._topology_generation = 0
+        self._topology_lock = asyncio.Lock()
         self._lock = asyncio.Lock()
         self._lifecycle_lock = asyncio.Lock()
         self._discovery_task: asyncio.Task[SonosSystem] | None = None
@@ -123,6 +135,7 @@ class SonosController:
                     resolve_transport=functools.partial(
                         self._transport_for, target, http
                     ),
+                    on_group_change=self._expire_topology,
                 )
                 self._clients[key] = client
         if previous is not None:
@@ -133,19 +146,52 @@ class SonosController:
     async def _transport_for(
         self, target: SpeakerInfo, http: httpx2.AsyncClient
     ) -> SpeakerClient:
-        async with self._lock:
-            self._require_session(http)
-            if self._system is not None:
-                current = next(
-                    (
-                        speaker
-                        for speaker in self._system.speakers
-                        if (speaker.ip, speaker.port) == (target.ip, target.port)
-                    ),
-                    target,
-                )
-                target = self._system.coordinator_for(current)
+        self._require_session(http)
+        if _member(self._system, target) is not None:
+            async with self._topology_lock:
+                if time.monotonic() >= self._topology_expires_at:
+                    await self._refresh_topology(target, http)
+        self._require_session(http)
+        member = _member(self._system, target)
+        if self._system is not None and member is not None:
+            target = self._system.coordinator_for(member)
         return await self._client_for(target, http)
+
+    async def _refresh_topology(
+        self, target: SpeakerInfo, http: httpx2.AsyncClient
+    ) -> None:
+        self._require_session(http)
+        system = self._system
+        if system is None:
+            return
+        generation = self._topology_generation
+        client = await self._client_for(target, http)
+        try:
+            refreshed = await _regrouped(
+                system, client, include_invisible=self._include_invisible
+            )
+        except (LocalAPIError, UPnPError) as error:
+            # Large households on old firmware cannot report their topology. An
+            # unreachable player fails the command instead of risking a wrong room.
+            logger.debug("%s cannot report its group: %r", target.ip, error)
+            refreshed = None
+        self._require_session(http)
+        if refreshed is not None:
+            self._system = refreshed
+        self._topology_read(generation)
+
+    def _expire_topology(self) -> None:
+        self._topology_generation += 1
+        self._topology_expires_at = 0.0
+
+    def _topology_read(self, generation: int) -> None:
+        # A group change while the topology was read may be missing from it.
+        if generation == self._topology_generation:
+            self._topology_expires_at = time.monotonic() + _TOPOLOGY_MAX_AGE_SECONDS
+        for speaker in () if self._system is None else self._system.speakers:
+            client = self._clients.get((speaker.ip, speaker.port))
+            if client is not None and client.uid in {"", speaker.uid}:
+                client._room_name = speaker.room_name
 
     async def watch(
         self,
@@ -211,6 +257,7 @@ class SonosController:
         return await asyncio.shield(task)
 
     async def _discover(self, http: httpx2.AsyncClient) -> SonosSystem:
+        generation = self._topology_generation
         system = await discover(
             timeout_seconds=self._timeout_seconds,
             discovery_timeout_seconds=self._discovery_timeout_seconds,
@@ -219,6 +266,7 @@ class SonosController:
         async with self._lock:
             self._require_session(http)
             self._system = system
+            self._topology_read(generation)
         return system
 
     def _discovery_finished(self, task: asyncio.Task[SonosSystem]) -> None:
@@ -226,6 +274,13 @@ class SonosController:
             self._discovery_task = None
         if not task.cancelled():
             task.exception()
+
+
+def _member(system: SonosSystem | None, target: SpeakerInfo) -> SpeakerInfo | None:
+    if system is None:
+        return None
+    address = (target.ip, target.port)
+    return next((s for s in system.speakers if (s.ip, s.port) == address), None)
 
 
 async def _cancel_task(task: asyncio.Task[object]) -> None:

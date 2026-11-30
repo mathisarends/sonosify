@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import httpx2
 import pytest
@@ -30,6 +30,7 @@ class _FakeHttpClient:
         self.renew_status = 200
         self.unimplemented: set[str] = set()
         self.failure: Exception | None = None
+        self.unresponsive = False
         self.before_subscribe: Callable[[str], Awaitable[None]] | None = None
         self._sid_counter = 0
         self.closed = False
@@ -40,15 +41,21 @@ class _FakeHttpClient:
 
     @property
     def callback(self) -> httpx2.URL:
-        _, _, headers = self.requests[0]
-        return httpx2.URL(headers["CALLBACK"].strip("<>"))
+        return self.callback_for("")
 
-    async def notify(self, body: bytes) -> bytes:
-        reader, writer = await asyncio.open_connection(
-            self.callback.host, self.callback.port
-        )
+    def callback_for(self, event_url: str) -> httpx2.URL:
+        callbacks = [
+            headers["CALLBACK"]
+            for _, url, headers in self.requests
+            if event_url in url and "CALLBACK" in headers
+        ]
+        return httpx2.URL(callbacks[0].strip("<>"))
+
+    async def notify(self, body: bytes, callback: httpx2.URL | None = None) -> bytes:
+        callback = callback or self.callback
+        reader, writer = await asyncio.open_connection(callback.host, callback.port)
         head = (
-            f"NOTIFY {self.callback.path} HTTP/1.1\r\n"
+            f"NOTIFY {callback.path} HTTP/1.1\r\n"
             f"SID: uuid:sub-1\r\nContent-Length: {len(body)}\r\n\r\n"
         )
         writer.write(head.encode() + body)
@@ -63,6 +70,8 @@ class _FakeHttpClient:
     ) -> httpx2.Response:
         self.requests.append((method, url, headers))
         request = httpx2.Request(method, url)
+        if self.unresponsive:
+            await asyncio.Event().wait()
         if method != "SUBSCRIBE":
             return httpx2.Response(200, request=request)
         if self.before_subscribe is not None:
@@ -255,9 +264,11 @@ async def test_watch_yields_events_and_unsubscribes(
                 with pytest.raises(asyncio.CancelledError):
                     await asyncio.wait_for(pending, timeout=2)
 
+        # A managed speaker also follows topology changes of its group.
+        subscriptions = 2 if use_controller else 1
         assert [method for method, _, _ in fake_http.requests] == [
-            "SUBSCRIBE",
-            "UNSUBSCRIBE",
+            *["SUBSCRIBE"] * subscriptions,
+            *["UNSUBSCRIBE"] * subscriptions,
         ]
 
     assert fake_http.closed
@@ -506,3 +517,229 @@ async def test_callback_server_start_failure_closes_http_client(
     with pytest.raises(OSError, match="address already in use"):
         await subscription.start()
     assert fake_http.closed
+
+
+async def _subscribed(services: tuple[EventService, ...]) -> _EventSubscription:
+    subscription = _EventSubscription("192.168.1.10", services=services)
+    await subscription.start()
+    return subscription
+
+
+@pytest.mark.parametrize(
+    ("request_head", "status"),
+    [
+        (b"NOTIFY /guessed HTTP/1.1\r\nContent-Length: 0", b"404"),
+        (b"NOTIFY /guessed HTTP/1.1\r\nContent-Length: 99999999", b"413"),
+    ],
+)
+async def test_callback_server_rejects_foreign_requests(
+    fake_http: _FakeHttpClient, request_head: bytes, status: bytes
+) -> None:
+    subscription = await _subscribed((EventService.AV_TRANSPORT,))
+    try:
+        reader, writer = await asyncio.open_connection(
+            fake_http.callback.host, fake_http.callback.port
+        )
+        writer.write(request_head + b"\r\n\r\n")
+        response = await asyncio.wait_for(reader.read(), timeout=2)
+        writer.close()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(anext(subscription), timeout=0.05)
+    finally:
+        await subscription.close()
+
+    assert response.startswith(b"HTTP/1.1 " + status)
+
+
+async def test_close_does_not_wait_for_an_idle_callback_connection(
+    fake_http: _FakeHttpClient,
+) -> None:
+    subscription = await _subscribed((EventService.AV_TRANSPORT,))
+    _, writer = await asyncio.open_connection(
+        fake_http.callback.host, fake_http.callback.port
+    )
+    writer.write(b"NOTIFY /incomplete")
+    await writer.drain()
+    # Let the server accept the connection, which is what close() would wait for.
+    await asyncio.sleep(0.05)
+
+    await asyncio.wait_for(subscription.close(), timeout=2)
+    writer.close()
+
+    assert fake_http.closed
+
+
+async def test_idle_callback_connection_times_out(
+    fake_http: _FakeHttpClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(subscription_module, "_CALLBACK_TIMEOUT_SECONDS", 0.01)
+    subscription = await _subscribed((EventService.AV_TRANSPORT,))
+    try:
+        reader, writer = await asyncio.open_connection(
+            fake_http.callback.host, fake_http.callback.port
+        )
+        response = await asyncio.wait_for(reader.read(), timeout=2)
+        writer.close()
+    finally:
+        await subscription.close()
+
+    assert response == b""
+
+
+async def test_close_does_not_wait_for_an_unresponsive_player(
+    fake_http: _FakeHttpClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(subscription_module, "_UNSUBSCRIBE_TIMEOUT_SECONDS", 0.01)
+    subscription = await _subscribed(tuple(EventService))
+    fake_http.unresponsive = True
+
+    await asyncio.wait_for(subscription.close(), timeout=2)
+
+    methods = [method for method, _, _ in fake_http.requests]
+    assert methods.count("UNSUBSCRIBE") == len(EventService)
+    assert fake_http.closed
+
+
+_COORDINATOR = ("192.168.1.11", 1400)
+_NEXT_COORDINATOR = ("192.168.1.12", 1401)
+
+
+class _Group:
+    def __init__(self) -> None:
+        self.coordinator = _COORDINATOR
+        self.failures = 0
+
+    async def locate(self) -> tuple[str, int]:
+        if self.failures:
+            self.failures -= 1
+            raise RuntimeError("group is changing")
+        return self.coordinator
+
+
+@pytest.fixture
+async def group_subscription(
+    fake_http: _FakeHttpClient,
+) -> AsyncIterator[tuple[_Group, _EventSubscription]]:
+    group = _Group()
+    subscription = _EventSubscription(
+        "192.168.1.10",
+        services=(EventService.AV_TRANSPORT, EventService.RENDERING_CONTROL),
+        locate_coordinator=group.locate,
+    )
+    async with subscription:
+        yield group, subscription
+
+
+async def test_transport_events_come_from_the_coordinator(
+    fake_http: _FakeHttpClient,
+    group_subscription: tuple[_Group, _EventSubscription],
+) -> None:
+    assert [url for _, url, _ in fake_http.requests] == [
+        "http://192.168.1.11:1400/MediaRenderer/AVTransport/Event",
+        "http://192.168.1.10:1400/MediaRenderer/RenderingControl/Event",
+        "http://192.168.1.10:1400/ZoneGroupTopology/Event",
+    ]
+
+
+@pytest.mark.parametrize("failures", [0, 2])
+async def test_transport_events_follow_the_coordinator(
+    fake_http: _FakeHttpClient,
+    monkeypatch: pytest.MonkeyPatch,
+    group_subscription: tuple[_Group, _EventSubscription],
+    failures: int,
+) -> None:
+    monkeypatch.setattr(subscription_module, "_RETRY_INTERVAL_SECONDS", 0.01)
+    group, subscription = group_subscription
+    previous = fake_http.callback_for("AVTransport")
+    group.coordinator = _NEXT_COORDINATOR
+    group.failures = failures
+
+    await fake_http.notify(
+        _zone_name_body("Kitchen"), fake_http.callback_for("ZoneGroupTopology")
+    )
+    await _until(lambda: len(fake_http.requests) == 5)
+
+    assert [(method, url) for method, url, _ in fake_http.requests[3:]] == [
+        ("SUBSCRIBE", "http://192.168.1.12:1401/MediaRenderer/AVTransport/Event"),
+        ("UNSUBSCRIBE", "http://192.168.1.11:1400/MediaRenderer/AVTransport/Event"),
+    ]
+    stale = await fake_http.notify(_zone_name_body("Stale"), previous)
+    assert stale.startswith(b"HTTP/1.1 404")
+    await fake_http.notify(
+        _zone_name_body("Current"), fake_http.callback_for("192.168.1.12")
+    )
+    # The topology event was not requested, so only the transport event arrives.
+    event = await asyncio.wait_for(anext(subscription), timeout=2)
+    assert event.service == EventService.AV_TRANSPORT
+    assert event.values == {"ZoneName": "Current"}
+
+
+async def test_unchanged_coordinator_keeps_its_subscription(
+    fake_http: _FakeHttpClient,
+    group_subscription: tuple[_Group, _EventSubscription],
+) -> None:
+    group, _ = group_subscription
+    located = asyncio.Event()
+
+    async def locate() -> tuple[str, int]:
+        located.set()
+        return group.coordinator
+
+    group_subscription[1]._locate_coordinator = locate
+    await fake_http.notify(
+        _zone_name_body("Kitchen"), fake_http.callback_for("ZoneGroupTopology")
+    )
+    await asyncio.wait_for(located.wait(), timeout=2)
+    await asyncio.sleep(0.02)
+
+    assert len(fake_http.requests) == 3
+
+
+async def test_room_services_do_not_look_for_a_coordinator(
+    fake_http: _FakeHttpClient,
+) -> None:
+    group = _Group()
+    async with _EventSubscription(
+        "192.168.1.10",
+        services=(EventService.RENDERING_CONTROL,),
+        locate_coordinator=group.locate,
+    ):
+        urls = [url for _, url, _ in fake_http.requests]
+
+    assert urls == ["http://192.168.1.10:1400/MediaRenderer/RenderingControl/Event"]
+
+
+async def test_topology_events_arrive_when_requested(
+    fake_http: _FakeHttpClient,
+) -> None:
+    group = _Group()
+    async with _EventSubscription(
+        "192.168.1.10",
+        services=(EventService.QUEUE, EventService.ZONE_GROUP_TOPOLOGY),
+        locate_coordinator=group.locate,
+    ) as subscription:
+        await fake_http.notify(
+            _zone_name_body("Kitchen"), fake_http.callback_for("ZoneGroupTopology")
+        )
+        event = await asyncio.wait_for(anext(subscription), timeout=2)
+        subscriptions = len(fake_http.requests)
+
+    assert event.service == EventService.ZONE_GROUP_TOPOLOGY
+    assert subscriptions == 2
+
+
+async def test_lost_topology_tracking_is_not_a_lost_requested_service(
+    fake_http: _FakeHttpClient, fast_renewals: None
+) -> None:
+    group = _Group()
+    async with _EventSubscription(
+        "192.168.1.10",
+        services=(EventService.AV_TRANSPORT,),
+        locate_coordinator=group.locate,
+    ) as subscription:
+        fake_http.unimplemented = {"ZoneGroupTopology"}
+        await _until(
+            lambda: sum("ZoneGroup" in url for _, url, _ in fake_http.renewals) > 2
+        )
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(anext(subscription), timeout=0.05)

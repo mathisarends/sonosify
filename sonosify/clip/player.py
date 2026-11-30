@@ -5,6 +5,9 @@ import math
 from collections.abc import AsyncIterable, Awaitable, Callable
 from urllib.parse import urlparse
 
+from pydantic import ValidationError
+
+from ..errors import LocalAPIError
 from ..network import _local_ip_for
 from ..protocol import _ControlNamespace
 from .hosted import HostedAudioClip
@@ -57,7 +60,10 @@ class _AudioClipPlayer:
                 raise ValueError("http_authorization must contain at most 512 bytes")
             payload["httpAuthorization"] = http_authorization
         result = await self._send("loadAudioClip", payload)
-        return AudioClip.model_validate(result)
+        try:
+            return AudioClip.model_validate(result)
+        except ValidationError as exc:
+            raise LocalAPIError("player returned an invalid audio clip") from exc
 
     async def play_data(
         self,

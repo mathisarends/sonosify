@@ -75,7 +75,7 @@ class Track(BaseModel):
 class PlaybackState(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    state: str
+    state: TransportState | None = None
     track: Track | None = None
     relative_time: str = ""
     absolute_time: str = ""

@@ -35,7 +35,7 @@ async def main():
         print(await kitchen.now_playing())
 
         for speaker in await sonos.speakers():
-            print(await speaker.get_room_name(), await speaker.get_volume())
+            print(speaker.room_name, await speaker.get_volume())
 
 
 asyncio.run(main())
@@ -51,8 +51,8 @@ asyncio.run(main())
 
 **Address rooms and let the controller handle groups.** Volume, mute, and audio
 clips apply to the room you asked for. Playback, queue, and group volume go to
-its group coordinator automatically. After changing groups, call
-`await sonos.discover()` to refresh that routing.
+its group coordinator automatically, also after the groups changed. Changes made
+elsewhere, such as in the Sonos app, take up to five seconds to be noticed.
 
 **The controller owns its speakers.** Asking for the same room twice returns the
 same client. All clients, connections, and event streams close with the
@@ -101,6 +101,8 @@ async def main():
 asyncio.run(main())
 ```
 
+- **Events match the room's commands.** Playback, queue, and group volume events come
+  from the group coordinator and follow it when the groups change.
 - **Fields can be `None`.** An event only carries the values that changed.
 - **Subscriptions renew themselves.** If renewal fails, the stream yields
   `SubscriptionLost`, then `SubscriptionRestored` once it recovers. Events in
@@ -154,12 +156,15 @@ If your audio plays outside of Sonos, `duck()` lowers the music meanwhile and
 
 ## Errors
 
-Every library error derives from `SonosifyError`, and `error_details()` returns a
-dictionary with a stable machine-readable `code`.
+Failures of players and the network derive from `SonosifyError`, whose
+`error_details()` returns a dictionary with a stable machine-readable `code`. Invalid
+arguments raise `ValueError`, and elapsed timeouts of clip methods `TimeoutError`.
+
+The package ships its type information (`py.typed`).
 
 ## Examples
 
-[`examples/`](examples/) has runnable scripts, including low-latency PCM
+[`examples/`](https://github.com/mathisarends/sonosify/tree/main/examples) has runnable scripts, including low-latency PCM
 streaming. Usage is at the top of each file.
 
 ```powershell
@@ -171,4 +176,6 @@ uv run python examples/group.py join Kitchen "Living Room"
 
 ## More
 
-[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE)
+[Changelog](https://github.com/mathisarends/sonosify/blob/main/CHANGELOG.md) ·
+[Contributing](https://github.com/mathisarends/sonosify/blob/main/CONTRIBUTING.md) ·
+[MIT License](https://github.com/mathisarends/sonosify/blob/main/LICENSE)
