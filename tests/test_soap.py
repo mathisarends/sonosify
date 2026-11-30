@@ -1,7 +1,7 @@
 import httpx2
 import pytest
 
-from sonosify import NetworkError, UPnPError
+from sonosify import LocalAPIError, NetworkError, UPnPError
 from sonosify.soap import soap_call
 
 
@@ -83,7 +83,7 @@ async def test_soap_call_raises_upnp_error_on_server_fault() -> None:
         excinfo.value.code = "0"
 
 
-async def test_soap_call_raises_http_error_when_fault_has_no_upnp_error() -> None:
+async def test_soap_call_raises_network_error_when_fault_has_no_upnp_error() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
             500,
@@ -98,11 +98,11 @@ async def test_soap_call_raises_http_error_when_fault_has_no_upnp_error() -> Non
         async with _client(httpx2.MockTransport(handler)) as client:
             await soap_call(client, "http://host/Control", "urn:test", "Play")
 
-    with pytest.raises(httpx2.HTTPStatusError):
+    with pytest.raises(NetworkError, match="500"):
         await run()
 
 
-async def test_soap_call_raises_http_error_for_unparseable_server_error() -> None:
+async def test_soap_call_raises_network_error_for_unparseable_server_error() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(500, text="internal error")
 
@@ -110,7 +110,7 @@ async def test_soap_call_raises_http_error_for_unparseable_server_error() -> Non
         async with _client(httpx2.MockTransport(handler)) as client:
             await soap_call(client, "http://host/Control", "urn:test", "Play")
 
-    with pytest.raises(httpx2.HTTPStatusError):
+    with pytest.raises(NetworkError, match="500"):
         await run()
 
 
@@ -147,7 +147,7 @@ async def test_soap_call_returns_empty_dict_for_non_ok_success_status() -> None:
     assert result == {}
 
 
-async def test_soap_call_raises_http_error_when_upnp_error_has_no_details() -> None:
+async def test_soap_call_raises_network_error_when_upnp_error_has_no_details() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
             500,
@@ -163,5 +163,14 @@ async def test_soap_call_raises_http_error_when_upnp_error_has_no_details() -> N
         async with _client(httpx2.MockTransport(handler)) as client:
             await soap_call(client, "http://host/Control", "urn:test", "Play")
 
-    with pytest.raises(httpx2.HTTPStatusError):
+    with pytest.raises(NetworkError, match="500"):
         await run()
+
+
+async def test_soap_call_rejects_an_unparseable_response() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, text="not xml")
+
+    async with _client(httpx2.MockTransport(handler)) as client:
+        with pytest.raises(LocalAPIError, match="invalid SOAP response"):
+            await soap_call(client, "http://host/Control", "urn:test", "Play")

@@ -5,7 +5,7 @@ from xml.etree import ElementTree
 
 import httpx2
 
-from .errors import NetworkError, UPnPError
+from .errors import LocalAPIError, NetworkError, UPnPError
 from .parsing import _find_element, _local_name
 
 logger = logging.getLogger(__name__)
@@ -46,7 +46,10 @@ async def soap_call(
         if error is not None:
             raise error
 
-    response.raise_for_status()
+    try:
+        response.raise_for_status()
+    except httpx2.HTTPStatusError as exc:
+        raise NetworkError(f"request to {endpoint_url} failed: {exc}") from exc
     return {}
 
 
@@ -67,7 +70,10 @@ def _build_envelope(
 
 
 def _parse_response(raw: str | bytes) -> dict[str, str]:
-    root = ElementTree.fromstring(raw)
+    try:
+        root = ElementTree.fromstring(raw)
+    except ElementTree.ParseError as exc:
+        raise LocalAPIError("player returned an invalid SOAP response") from exc
     body = _find_element(root, "Body")
     if body is None or not list(body):
         return {}

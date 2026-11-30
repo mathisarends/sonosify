@@ -76,7 +76,7 @@ style:
   forbidden_class_affixes: [Base, Api]
   # Symbols carry the `_`; a module is named after what it holds.
   private_modules: forbid
-  # Agents.md forbids __all__, so `from .x import Y as Y` marks a re-export.
+  # AGENTS.md forbids __all__, so `from .x import Y as Y` marks a re-export.
   reexports: alias
   imports:
     style: relative
@@ -109,7 +109,7 @@ rules:
   visibility/internal-public-module-symbol: warning
   visibility/misplaced-dunder-all: error
   visibility/internal-public-attribute: warning
-  # Agents.md requires `_` on every symbol outside the supported API, including
+  # AGENTS.md requires `_` on every symbol outside the supported API, including
   # helpers shared between modules, which is what this rule reports.
   visibility/foreign-private-access: off
   visibility/excess-private-definitions: warning

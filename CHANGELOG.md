@@ -5,6 +5,58 @@ API, and every break is listed here with its migration.
 
 ## Unreleased
 
+### Breaking changes
+
+- `PlaybackState.state` is a `TransportState`, or `None` instead of `""` when the
+  player reports an unknown state. Comparisons with strings such as `"PLAYING"` keep
+  working; replace checks for `""` with `is None`.
+- `get_play_mode()`, `set_shuffle()`, and `set_repeat()` return a `PlayMode`, which is
+  still a string. `set_play_mode()` raises `ValueError` for an unknown mode without
+  asking the player, and `get_play_mode()` raises `LocalAPIError` if the player reports
+  one.
+- Unexpected HTTP statuses raise `NetworkError` instead of `httpx2.HTTPStatusError`,
+  which remains available as its `__cause__`. Unreadable SOAP and clip responses raise
+  `LocalAPIError` instead of a parser or validation error, and a player without a route
+  raises `NetworkError` instead of `OSError`.
+- `open_favorite()` and `open()` raise `UnsupportedFeatureError` for favorites without a
+  URI, which are shortcuts into a music service. They used to send the player an empty
+  source.
+- `pydantic-settings` is no longer installed with sonosify, which never imported it.
+  Add it to your own dependencies if you use it.
+
+### Fixed
+
+- Discovery finds speakers on systems that map the hostname to `127.0.1.1`, such as
+  Debian, Ubuntu, and Raspberry Pi OS.
+- Playback, queue, and group volume commands follow group changes. `join()` and
+  `unjoin()` take effect immediately, changes made elsewhere within five seconds.
+  If the addressed room cannot be reached for this check, the command fails with
+  `NetworkError` rather than reaching the wrong room.
+- `watch()` on a speaker of a `SonosController` receives playback, queue, and group
+  volume events from the group coordinator and moves along when it changes. Events of a
+  grouped room used to lack the current track.
+- Closing an event stream takes seconds instead of minutes if the speaker is gone, and
+  no longer waits for idle connections to the callback server. Renewals run
+  concurrently and respect the client's `timeout_seconds`.
+- The event callback server rejects requests to unknown paths and oversized or stalled
+  requests. Other hosts on the network could inject events.
+- Favorites carry the metadata that the player needs to start them. Playlists and albums
+  are appended to the queue and played from there.
+- `queue()` includes the creator, album, and duration of each track.
+- `adjust_group_volume()` adjusts the volume in one step on the player, so concurrent
+  adjustments no longer overwrite each other.
+
+### Added
+
+- `SpeakerClient.room_name`, the room name from discovery, without a request.
+- `py.typed`: type checkers use the annotations of the package. CI checks them with
+  mypy in strict mode.
+
+### Changed
+
+- The package metadata links to the repository, changelog, and issues. The source
+  distribution no longer contains the banner image.
+
 ## 0.6.0 - 2026-11-29
 
 ### Breaking changes

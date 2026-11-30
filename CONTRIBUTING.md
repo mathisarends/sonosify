@@ -13,7 +13,7 @@ a pull request merged.
 ## Getting set up
 
 Clone the repository and install the `dev` dependency group (pytest, ruff,
-smelt, pre-commit):
+mypy, smelt, pre-commit):
 
 ```powershell
 uv sync --dev
@@ -60,6 +60,15 @@ uv run ruff format .
 `ruff format --check .` (without modifying files) is what CI runs, so run the
 plain `ruff format .` locally first if it reports issues.
 
+## Type checking
+
+The package ships `py.typed`, so its annotations are part of the public API.
+[mypy](https://mypy-lang.org/) checks them in strict mode:
+
+```powershell
+uv run mypy
+```
+
 ## Architecture and conventions
 
 [smelt](https://github.com/mathisarends/smelt) checks what ruff cannot see:
@@ -85,13 +94,15 @@ editing it: `uv run smelt skill install`.
 ## Matching CI
 
 CI (`.github/workflows/ci.yaml`) runs on Python 3.13 and 3.14 and executes, in
-order: `ruff check`, `ruff format --check`, `smelt check`, then `pytest`. Running
-the same commands locally before pushing will catch almost everything CI would
-flag:
+order: `ruff check`, `ruff format --check`, `mypy`, `smelt check`, then `pytest`. On
+Windows and macOS it runs the tests only, because socket behavior differs there.
+Running the same commands locally before pushing will catch almost everything CI
+would flag:
 
 ```powershell
 uv run ruff check .
 uv run ruff format --check .
+uv run mypy
 uv run smelt check --fail-on warning
 uv run pytest
 ```

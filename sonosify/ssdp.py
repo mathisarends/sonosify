@@ -1,3 +1,4 @@
+import ipaddress
 import select
 import socket
 import time
@@ -5,6 +6,7 @@ import time
 from .parsing import _parse_headers
 
 _SSDP_ADDRESS = ("239.255.255.250", 1900)
+_ANY_ADDRESS = "0.0.0.0"
 _SONOS_ST = "urn:schemas-upnp-org:device:ZonePlayer:1"
 _SSDP_SEARCH_MESSAGE = "\r\n".join(
     [
@@ -20,16 +22,17 @@ _SSDP_SEARCH_MESSAGE = "\r\n".join(
 
 
 def _find_player_locations(timeout_seconds: float) -> set[str]:
-    # Windows commonly prefers a virtual adapter for multicast. Send from every
-    # local IPv4 address and use one deadline so extra adapters add no latency.
+    # Windows commonly prefers a virtual adapter for multicast, and Debian maps the
+    # hostname to a loopback address. Send from every local IPv4 address as well as
+    # the default route, under one deadline so extra adapters add no latency.
     locations: set[str] = set()
     sockets: list[socket.socket] = []
     try:
-        for address in _local_ipv4_addresses() or ("0.0.0.0",):
+        for address in (*_local_ipv4_addresses(), _ANY_ADDRESS):
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
             try:
                 sock.bind((address, 0))
-                if address != "0.0.0.0":
+                if address != _ANY_ADDRESS:
                     sock.setsockopt(
                         socket.IPPROTO_IP,
                         socket.IP_MULTICAST_IF,
@@ -69,8 +72,9 @@ def _local_ipv4_addresses() -> tuple[str, ...]:
         )
     except OSError:
         return ()
+    addresses = dict.fromkeys(str(address) for *_, (address, *_) in candidates)
     return tuple(
-        dict.fromkeys(
-            address[0] for *_, address in candidates if address[0] != "127.0.0.1"
-        )
+        address
+        for address in addresses
+        if not ipaddress.ip_address(address).is_loopback
     )

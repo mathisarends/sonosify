@@ -15,8 +15,8 @@
 - Export a name from a package by importing it under its own alias
   (`from .client import SonosClient as SonosClient`).
 - `smelt.yml` is the architecture and convention policy. Run
-  `uv run smelt check --fail-on warning` before finishing a change, next to ruff
-  and pytest, and use the skill in `.agents/skills/smelt/` for rule details.
+  `uv run smelt check --fail-on warning` before finishing a change, next to ruff,
+  mypy and pytest, and use the skill in `.agents/skills/smelt/` for rule details.
   Fix findings instead of weakening a rule; a deliberate exception goes on the
   affected line as `# smelt: ignore[CODE] -- reason`. Never edit the generated
   skill files.

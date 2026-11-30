@@ -93,7 +93,11 @@ def test_searches_every_local_interface_once(install_sockets: _InstallSockets) -
     locations = _find_player_locations(0.1)
 
     assert locations == {"http://speaker/device.xml"}
-    assert [sock.address for sock in sockets] == ["192.168.1.10", "192.168.56.1"]
+    assert [sock.address for sock in sockets] == [
+        "192.168.1.10",
+        "192.168.56.1",
+        "0.0.0.0",
+    ]
     assert all(sock.closed for sock in sockets)
 
 
@@ -122,7 +126,7 @@ def test_skips_interfaces_that_cannot_be_bound(
     locations = _find_player_locations(0.1)
 
     assert locations == {"http://speaker/device.xml"}
-    assert [sock.closed for sock in sockets] == [True, True]
+    assert [sock.closed for sock in sockets] == [True, True, True]
 
 
 def test_ignores_sockets_that_have_nothing_to_read(
@@ -140,6 +144,18 @@ def test_searches_the_default_interface_if_the_lookup_fails(
     sockets = install_sockets(
         addresses=OSError("no dns available"), replies={"0.0.0.0": _SPEAKER_REPLY}
     )
+
+    locations = _find_player_locations(0.1)
+
+    assert locations == {"http://speaker/device.xml"}
+    assert [sock.address for sock in sockets] == ["0.0.0.0"]
+
+
+@pytest.mark.parametrize("loopback", ["127.0.0.1", "127.0.1.1"])
+def test_searches_the_default_interface_if_the_hostname_is_a_loopback(
+    install_sockets: _InstallSockets, loopback: str
+) -> None:
+    sockets = install_sockets(addresses=[loopback], replies={"0.0.0.0": _SPEAKER_REPLY})
 
     locations = _find_player_locations(0.1)
 
