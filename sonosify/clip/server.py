@@ -2,6 +2,8 @@ import logging
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
+from typing import override
 
 from .media import _HostedAudio, _StreamedAudio
 from .models import ClipContentType
@@ -11,11 +13,22 @@ logger = logging.getLogger(__name__)
 _FILE_EXTENSIONS = {ClipContentType.MPEG: ".mp3", ClipContentType.WAV: ".wav"}
 
 
+class _LocalHTTPServer(ThreadingHTTPServer):
+    @override
+    def server_bind(self) -> None:
+        # HTTPServer looks up its own name in DNS here, which blocks the event loop
+        # for as long as the resolver takes, and nothing reads that name.
+        TCPServer.server_bind(self)
+        host, port, *_ = self.server_address
+        self.server_name = str(host)
+        self.server_port = port
+
+
 class AudioClipServer:
     def __init__(self, host: str = "0.0.0.0", port: int = 0) -> None:
         self._clips: dict[str, _HostedAudio | _StreamedAudio] = {}
         self._lock = threading.Lock()
-        self._server = ThreadingHTTPServer((host, port), self._build_handler())
+        self._server = _LocalHTTPServer((host, port), self._build_handler())
         self._thread = threading.Thread(
             target=self._server.serve_forever,
             name="sonosify-audio-clip-http",

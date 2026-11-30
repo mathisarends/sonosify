@@ -42,6 +42,8 @@ API, and every break is listed here with its migration.
   requests. Other hosts on the network could inject events.
 - Favorites carry the metadata that the player needs to start them. Playlists and albums
   are appended to the queue and played from there.
+- Preparing audio clips no longer looks up the local host in DNS, which could freeze the
+  event loop on macOS and on networks with a slow resolver.
 - `queue()` includes the creator, album, and duration of each track.
 - `adjust_group_volume()` adjusts the volume in one step on the player, so concurrent
   adjustments no longer overwrite each other.
