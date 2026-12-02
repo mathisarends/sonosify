@@ -86,6 +86,7 @@ class _EventSubscription:
         self._callback_base = ""
         self._callback_paths: dict[str, EventService] = {}
         self._leases: dict[EventService, _Lease] = {}
+        self._pending_services: set[EventService] = set()
         self._lease_lock = asyncio.Lock()
         self._topology_changed = asyncio.Event()
         self._failures: dict[EventService, Exception] = {}
@@ -147,6 +148,7 @@ class _EventSubscription:
             services[EventService.ZONE_GROUP_TOPOLOGY] = None
 
         # HTControl, for example, returns 503 on players without a home theater input.
+        failures: dict[EventService, Exception] = {}
         rejected: httpx2.HTTPError | None = None
         for service in services:
             address = coordinator if service in _COORDINATOR_SERVICES else self._room
@@ -154,6 +156,10 @@ class _EventSubscription:
                 self._leases[service] = await self._subscribe(service, address)
             except httpx2.HTTPError as exc:
                 rejected = exc
+                if _retryable_subscription_error(service, exc):
+                    self._pending_services.add(service)
+                    if service in self._services:
+                        failures[service] = exc
 
         if self._leases.keys().isdisjoint(self._services):
             raise SubscriptionError(
@@ -161,6 +167,7 @@ class _EventSubscription:
                 services=self._services,
             ) from rejected
 
+        self._report_health(failures)
         self._renewals = asyncio.create_task(self._renew_forever())
         if self._follows_coordinator:
             self._follower = asyncio.create_task(self._follow_coordinator())
@@ -260,8 +267,8 @@ class _EventSubscription:
         silent forever. While a service is failing the loop retries with a
         short backoff instead of waiting for the next half-life.
         """
-        delay = _RENEW_INTERVAL_SECONDS
         retry = _RETRY_INTERVAL_SECONDS
+        delay = retry if self._pending_services else _RENEW_INTERVAL_SECONDS
         while True:
             await asyncio.sleep(delay)
             if await self._renew_all():
@@ -274,16 +281,21 @@ class _EventSubscription:
     async def _renew_all(self) -> dict[EventService, Exception]:
         failures: dict[EventService, Exception] = {}
         async with self._lease_lock:
-            leases = tuple(self._leases.values())
-            # An unexpected error must not end the renewal loop either.
-            results = await asyncio.gather(
-                *(self._renew(lease) for lease in leases), return_exceptions=True
+            requests = {
+                service: self._renew(lease) for service, lease in self._leases.items()
+            }
+            requests.update(
+                (service, self._subscribe_pending(service))
+                for service in self._pending_services
             )
-            for lease, result in zip(leases, results, strict=True):
+            # An unexpected error must not end the renewal loop either.
+            results = await asyncio.gather(*requests.values(), return_exceptions=True)
+            for service, result in zip(requests, results, strict=True):
                 if isinstance(result, _Lease):
-                    self._leases[lease.service] = result
+                    self._leases[service] = result
+                    self._pending_services.discard(service)
                 elif isinstance(result, Exception):
-                    failures[lease.service] = result
+                    failures[service] = result
         requested = {
             service: error
             for service, error in failures.items()
@@ -358,6 +370,15 @@ class _EventSubscription:
             raise
         return _Lease(service, address, path, sid)
 
+    async def _subscribe_pending(self, service: EventService) -> _Lease:
+        # The room may have regrouped since the failed initial request.
+        address = (
+            await self._coordinator()
+            if service in _COORDINATOR_SERVICES
+            else self._room
+        )
+        return await self._subscribe(service, address)
+
     async def _renew(self, lease: _Lease) -> _Lease:
         try:
             sid = await self._request(
@@ -401,6 +422,17 @@ class _EventSubscription:
                     _event_url(lease.service, lease.address),
                     headers={"SID": lease.sid},
                 )
+
+
+def _retryable_subscription_error(
+    service: EventService, error: httpx2.HTTPError
+) -> bool:
+    if isinstance(error, httpx2.HTTPStatusError):
+        status = error.response.status_code
+        if status == 503 and service is EventService.HT_CONTROL:
+            return False
+        return status in {408, 429} or 500 <= status < 600
+    return isinstance(error, httpx2.TransportError)
 
 
 def _event_url(service: EventService, address: _PlayerAddress) -> str:
