@@ -26,6 +26,8 @@ API, and every break is listed here with its migration.
 
 ### Fixed
 
+- Controller handles opened by IP resolve the group coordinator for playback,
+  queue, and group volume commands even before discovery.
 - A delayed group-state response no longer overwrites a newer discovery result or
   redirects a pending command to the previous coordinator.
 
