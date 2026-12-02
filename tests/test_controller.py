@@ -10,6 +10,7 @@ import sonosify.controller as controller_module
 from sonosify import (
     AudioClipOptions,
     DiscoveryError,
+    EventService,
     NetworkError,
     SonosController,
     SonosSystem,
@@ -426,7 +427,11 @@ async def test_pending_subscription_does_not_block_lookups_and_is_cancelled_on_c
     monkeypatch.setattr(httpx2.AsyncClient, "request", request)
 
     async with SonosController() as sonos:
-        events = sonos.watch(ip="192.168.1.10", callback_host="127.0.0.1")
+        events = sonos.watch(
+            ip="192.168.1.10",
+            services=(EventService.RENDERING_CONTROL,),
+            callback_host="127.0.0.1",
+        )
         pending = asyncio.create_task(anext(events))
         await asyncio.wait_for(started.wait(), timeout=1)
         direct = await asyncio.wait_for(sonos.speaker(ip="192.168.1.20"), timeout=1)
@@ -496,6 +501,22 @@ def players(monkeypatch: pytest.MonkeyPatch) -> _Players:
 @pytest.fixture
 def expired_topology(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(controller_module, "_TOPOLOGY_MAX_AGE_SECONDS", 0.0)
+
+
+async def test_direct_ip_routes_group_commands_without_discovery(
+    players: _Players,
+) -> None:
+    async with SonosController() as sonos:
+        office = await sonos.speaker(ip=players.office.ip)
+        await office.set_volume(10)
+        await office.pause()
+        assert sonos.system is None
+
+    assert players.calls == [
+        (players.office.ip, "SetVolume"),
+        (players.office.ip, "GetZoneGroupState"),
+        (players.kitchen.ip, "Pause"),
+    ]
 
 
 async def test_fresh_topology_is_not_read_again(players: _Players) -> None:

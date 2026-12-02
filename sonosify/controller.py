@@ -147,14 +147,22 @@ class SonosController:
         self, target: SpeakerInfo, http: httpx2.AsyncClient
     ) -> SpeakerClient:
         self._require_session(http)
-        if _member(self._system, target) is not None:
-            async with self._topology_lock:
-                if time.monotonic() >= self._topology_expires_at:
-                    await self._refresh_topology(target, http)
+        async with self._topology_lock:
+            system = self._system
+            if _member(system, target) is None:
+                # A direct IP can belong to a different household. Its topology
+                # is only used to route this command.
+                seed = SonosSystem((target,), (), self._timeout_seconds)
+                system = await self._read_topology(target, http, seed)
+                if _member(self._system, target) is not None:
+                    system = self._system
+            elif time.monotonic() >= self._topology_expires_at:
+                await self._refresh_topology(target, http)
+                system = self._system
         self._require_session(http)
-        member = _member(self._system, target)
-        if self._system is not None and member is not None:
-            target = self._system.coordinator_for(member)
+        member = _member(system, target)
+        if system is not None and member is not None:
+            target = system.coordinator_for(member)
         return await self._client_for(target, http)
 
     async def _refresh_topology(
@@ -165,16 +173,7 @@ class SonosController:
         if system is None:
             return
         generation = self._topology_generation
-        client = await self._client_for(target, http)
-        try:
-            refreshed = await _regrouped(
-                system, client, include_invisible=self._include_invisible
-            )
-        except (LocalAPIError, UPnPError) as error:
-            # Large households on old firmware cannot report their topology. An
-            # unreachable player fails the command instead of risking a wrong room.
-            logger.debug("%s cannot report its group: %r", target.ip, error)
-            refreshed = None
+        refreshed = await self._read_topology(target, http, system)
         self._require_session(http)
         if self._system is not system:
             # Discovery installed a newer snapshot while the player was responding.
@@ -182,6 +181,20 @@ class SonosController:
         if refreshed is not None:
             self._system = refreshed
         self._topology_read(generation)
+
+    async def _read_topology(
+        self, target: SpeakerInfo, http: httpx2.AsyncClient, system: SonosSystem
+    ) -> SonosSystem | None:
+        client = await self._client_for(target, http)
+        try:
+            return await _regrouped(
+                system, client, include_invisible=self._include_invisible
+            )
+        except (LocalAPIError, UPnPError) as error:
+            # Large households on old firmware cannot report their topology. An
+            # unreachable player fails the command instead of risking a wrong room.
+            logger.debug("%s cannot report its group: %r", target.ip, error)
+            return None
 
     def _expire_topology(self) -> None:
         self._topology_generation += 1

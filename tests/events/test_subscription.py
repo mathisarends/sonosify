@@ -218,9 +218,19 @@ async def test_notify_request_is_parsed_and_queued(fake_http: _FakeHttpClient) -
 @pytest.mark.parametrize("use_controller", [False, True], ids=["client", "controller"])
 @pytest.mark.parametrize("stop", ["generator", "owner", "cancel"])
 async def test_watch_yields_events_and_unsubscribes(
-    fake_http: _FakeHttpClient, use_controller: bool, stop: str
+    fake_http: _FakeHttpClient,
+    use_controller: bool,
+    stop: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    async def zone_group_state(client: SpeakerClient) -> str:
+        return (
+            '<ZoneGroup ID="k:1" Coordinator="k"><ZoneGroupMember UUID="k" '
+            f'Location="{client.base_url}/xml/device_description.xml"/></ZoneGroup>'
+        )
+
     if use_controller:
+        monkeypatch.setattr(SpeakerClient, "get_zone_group_state", zone_group_state)
         owner = SonosController()
         events = owner.watch(
             ip="192.168.1.10",
