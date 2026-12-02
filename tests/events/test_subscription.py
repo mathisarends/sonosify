@@ -327,6 +327,43 @@ async def test_skipped_service_is_not_renewed(
     assert renewed == {"http://192.168.1.10:1400/MediaRenderer/AVTransport/Event"}
 
 
+@pytest.mark.parametrize("timeout", [True, False], ids=["read-timeout", "http-503"])
+async def test_partial_start_retries_transport_on_current_coordinator(
+    fake_http: _FakeHttpClient, fast_renewals: None, timeout: bool
+) -> None:
+    group = _Group()
+
+    async def fail_once(url: str) -> None:
+        if "AVTransport" in url:
+            fake_http.before_subscribe = None
+            group.coordinator = ("192.168.1.22", 1400)
+            if timeout:
+                raise httpx2.ReadTimeout("player unavailable")
+            request = httpx2.Request("SUBSCRIBE", url)
+            raise httpx2.HTTPStatusError(
+                "player unavailable",
+                request=request,
+                response=httpx2.Response(503, request=request),
+            )
+
+    fake_http.before_subscribe = fail_once
+    async with _EventSubscription(
+        "192.168.1.10",
+        services=(EventService.AV_TRANSPORT, EventService.RENDERING_CONTROL),
+        locate_coordinator=group.locate,
+    ) as subscription:
+        lost = await asyncio.wait_for(anext(subscription), timeout=2)
+        assert isinstance(lost, SubscriptionLost)
+        assert lost.affected_services == (EventService.AV_TRANSPORT,)
+        restored = await asyncio.wait_for(anext(subscription), timeout=2)
+        assert isinstance(restored, SubscriptionRestored)
+        assert restored.affected_services == lost.affected_services
+        callback = fake_http.callback_for("192.168.1.22:1400/MediaRenderer/AVTransport")
+        await fake_http.notify(_zone_name_body("Current"), callback)
+        event = await asyncio.wait_for(anext(subscription), timeout=2)
+        assert isinstance(event, AVTransportEvent)
+
+
 async def test_subscriptions_are_renewed_before_they_lapse(
     fake_http: _FakeHttpClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

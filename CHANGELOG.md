@@ -26,6 +26,8 @@ API, and every break is listed here with its migration.
 
 ### Fixed
 
+- Event streams retry transient subscription failures during partial startup and
+  report when the affected services recover.
 - Clients opened by IP receive their device ID and room name from discovery,
   including when discovery finishes after the client was created.
 - Controller handles opened by IP resolve the group coordinator for playback,
