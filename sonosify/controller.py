@@ -105,7 +105,8 @@ class SonosController:
             raise ValueError("pass either a room name or an IP address")
         http = self._require_open()
         if ip is not None:
-            target = SpeakerInfo(ip=ip, room_name="")
+            address = SpeakerInfo(ip=ip, room_name="")
+            target = _member(self._system, address) or address
         else:
             system = await self._get_system()
             target = system.find(room, include_invisible=self._include_invisible)
@@ -207,6 +208,7 @@ class SonosController:
         for speaker in () if self._system is None else self._system.speakers:
             client = self._clients.get((speaker.ip, speaker.port))
             if client is not None and client.uid in {"", speaker.uid}:
+                client._uid = speaker.uid
                 client._room_name = speaker.room_name
 
     async def watch(

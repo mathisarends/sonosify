@@ -26,6 +26,8 @@ API, and every break is listed here with its migration.
 
 ### Fixed
 
+- Clients opened by IP receive their device ID and room name from discovery,
+  including when discovery finishes after the client was created.
 - Controller handles opened by IP resolve the group coordinator for playback,
   queue, and group volume commands even before discovery.
 - A delayed group-state response no longer overwrites a newer discovery result or
