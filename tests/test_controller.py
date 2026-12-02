@@ -519,6 +519,23 @@ async def test_direct_ip_routes_group_commands_without_discovery(
     ]
 
 
+@pytest.mark.parametrize("discover_first", [False, True])
+async def test_direct_ip_client_receives_discovered_identity(
+    players: _Players, discover_first: bool
+) -> None:
+    async with SonosController() as sonos:
+        if discover_first:
+            await sonos.discover()
+        office = await sonos.speaker(ip=players.office.ip)
+        if not discover_first:
+            await sonos.discover()
+        assert office is await sonos.speaker("Office")
+        assert office.uid == players.office.uid
+        assert office.room_name == players.office.room_name
+        await office.tv()
+        assert players.calls[-1] == (players.kitchen.ip, "Play")
+
+
 async def test_fresh_topology_is_not_read_again(players: _Players) -> None:
     async with SonosController() as sonos:
         office = await sonos.speaker("Office")
