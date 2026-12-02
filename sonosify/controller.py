@@ -176,6 +176,9 @@ class SonosController:
             logger.debug("%s cannot report its group: %r", target.ip, error)
             refreshed = None
         self._require_session(http)
+        if self._system is not system:
+            # Discovery installed a newer snapshot while the player was responding.
+            return
         if refreshed is not None:
             self._system = refreshed
         self._topology_read(generation)

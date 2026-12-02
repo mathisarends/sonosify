@@ -26,6 +26,9 @@ API, and every break is listed here with its migration.
 
 ### Fixed
 
+- A delayed group-state response no longer overwrites a newer discovery result or
+  redirects a pending command to the previous coordinator.
+
 - Discovery finds speakers on systems that map the hostname to `127.0.1.1`, such as
   Debian, Ubuntu, and Raspberry Pi OS.
 - Playback, queue, and group volume commands follow group changes. `join()` and

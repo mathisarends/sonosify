@@ -582,6 +582,30 @@ async def test_group_change_during_a_topology_read_expires_its_result(
     assert players.calls[-1] == (players.office.ip, "Pause")
 
 
+async def test_discovery_supersedes_an_inflight_topology_read(
+    players: _Players, monkeypatch: pytest.MonkeyPatch, expired_topology: None
+) -> None:
+    async with SonosController() as sonos:
+        office = await sonos.speaker("Office")
+        players.read = asyncio.Event()
+        async with asyncio.timeout(2):
+            pending = asyncio.create_task(office.pause())
+            while not players.topology_reads:
+                await asyncio.sleep(0)
+            standalone = players.office.model_copy(update={"coordinator_uid": "o"})
+            discovered = SonosSystem((players.kitchen, standalone), ())
+
+            async def discover(**kwargs: object) -> SonosSystem:
+                return discovered
+
+            monkeypatch.setattr(controller_module, "discover", discover)
+            await sonos.discover()
+            players.read.set()
+            await pending
+        assert sonos.system is discovered
+        assert players.calls[-1] == (office.ip, "Pause")
+
+
 async def test_unreachable_room_does_not_send_commands_elsewhere(
     players: _Players, expired_topology: None
 ) -> None:
