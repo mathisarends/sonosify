@@ -1,26 +1,28 @@
 import struct
 
+from sonosify.errors import InvalidArgumentError
+
 
 def streaming_wav_header(
     sample_rate: int, channels: int = 1, sample_width: int = 2
 ) -> bytes:
     if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
+        raise InvalidArgumentError("sample_rate must be positive")
     if sample_rate > 0xFFFFFFFF:
-        raise ValueError("sample_rate is too large for a WAVE header")
+        raise InvalidArgumentError("sample_rate is too large for a WAVE header")
     if channels <= 0:
-        raise ValueError("channels must be positive")
+        raise InvalidArgumentError("channels must be positive")
     if channels > 0xFFFF:
-        raise ValueError("channels is too large for a WAVE header")
+        raise InvalidArgumentError("channels is too large for a WAVE header")
     if sample_width <= 0:
-        raise ValueError("sample_width must be positive")
+        raise InvalidArgumentError("sample_width must be positive")
     if sample_width * 8 > 0xFFFF:
-        raise ValueError("sample_width is too large for a WAVE header")
+        raise InvalidArgumentError("sample_width is too large for a WAVE header")
 
     block_align = channels * sample_width
     byte_rate = sample_rate * block_align
     if block_align > 0xFFFF or byte_rate > 0xFFFFFFFF:
-        raise ValueError("audio format is too large for a WAVE header")
+        raise InvalidArgumentError("audio format is too large for a WAVE header")
     unknown = 0xFFFFFFFF
     return (
         b"RIFF"

@@ -1,5 +1,9 @@
+from unittest.mock import Mock
+
+import httpx2
 import pytest
 
+import sonosify.client as client_module
 from sonosify import (
     AmbiguousSpeakerError,
     Group,
@@ -33,10 +37,19 @@ def test_system_finds_exact_and_fuzzy_room() -> None:
         system.speakers = ()
 
 
-def test_system_exposes_configured_timeout() -> None:
-    system = SonosSystem((), (), timeout_seconds=3.5)
+def test_system_passes_its_timeout_to_its_clients(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_http_client = Mock(spec=httpx2.AsyncClient)
+    monkeypatch.setattr(client_module.httpx2, "AsyncClient", create_http_client)
+    kitchen = SpeakerInfo(ip="192.168.1.10", room_name="Kitchen")
+    system = SonosSystem((kitchen,), (), timeout_seconds=3.5)
+
+    with pytest.warns(DeprecationWarning, match="SonosSystem.client"):
+        system.client("Kitchen")
 
     assert system.timeout_seconds == 3.5
+    create_http_client.assert_called_once_with(timeout=3.5)
 
 
 def test_system_reports_ambiguous_fuzzy_room() -> None:

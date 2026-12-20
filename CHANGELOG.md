@@ -7,6 +7,61 @@ API, and every break is listed here with its migration.
 
 ### Breaking changes
 
+- The aliases `SonosClient` and `Speaker` are gone. They were the names from before
+  0.6.0.
+
+  ```python
+  # before
+  from sonosify import SonosClient, Speaker
+  # after
+  from sonosify import SpeakerClient, SpeakerInfo
+  ```
+
+- `error_details()` returns an `ErrorDetails` record instead of a dictionary. Read its
+  fields, or dump it to get the previous dictionary. `sonos_code` is always a string.
+
+  ```python
+  # before
+  code = error.error_details()["code"]
+  payload = error.error_details()
+  # after
+  code = error.error_details().code
+  payload = error.error_details().model_dump(mode="json", exclude_none=True)
+  ```
+
+- Using a client, controller, or clip stream outside its lifetime raises
+  `LifecycleError` instead of `RuntimeError`: a closed client, a controller that is not
+  open or opened twice, and a clip stream that has ended, was closed, or is not loaded.
+
+  ```python
+  # before
+  except RuntimeError: ...
+  # after
+  except LifecycleError: ...
+  ```
+
+- Invalid arguments raise `InvalidArgumentError`. It is a `ValueError`, so
+  `except ValueError` keeps working, but it and `LifecycleError` are also
+  `SonosifyError`s. If `except SonosifyError` is meant for failures of players and the
+  network only, handle the two before it.
+
+  ```python
+  # before
+  except SonosifyError: retry()
+  # after
+  except (InvalidArgumentError, LifecycleError): raise
+  except SonosifyError: retry()
+  ```
+
+- `soap_call()` in `sonosify.soap` takes `action` and `args` by keyword only.
+
+  ```python
+  # before
+  await soap_call(http, url, urn, "Play", {"Speed": "1"})
+  # after
+  await soap_call(http, url, urn, action="Play", args={"Speed": "1"})
+  ```
+
 - `PlaybackState.state` is a `TransportState`, or `None` instead of `""` when the
   player reports an unknown state. Comparisons with strings such as `"PLAYING"` keep
   working; replace checks for `""` with `is None`.
@@ -67,6 +122,8 @@ API, and every break is listed here with its migration.
 
 - The package metadata links to the repository, changelog, and issues. The source
   distribution no longer contains the banner image.
+- The reasons behind the workarounds for Sonos players moved from source comments to
+  `docs/design-notes.md`, and usage notes from docstrings to the README.
 
 ## 0.6.0 - 2026-11-29
 

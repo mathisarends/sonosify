@@ -3,30 +3,54 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import override
 
+from pydantic import BaseModel, ConfigDict
+
+
+class ErrorDetails(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    code: str
+    sonos_code: str | None = None
+    upnp_code: str | None = None
+    description: str | None = None
+    query: str | None = None
+    matches: tuple[str, ...] | None = None
+    services: tuple[str, ...] | None = None
+
 
 class SonosifyError(Exception):
-    """Base class for errors that have stable machine-readable CLI details."""
+    def error_details(self) -> ErrorDetails:
+        return ErrorDetails(code="sonosify_error")
 
-    def error_details(self) -> dict[str, object]:
-        return {"code": "sonosify_error"}
+
+class InvalidArgumentError(SonosifyError, ValueError):
+    @override
+    def error_details(self) -> ErrorDetails:
+        return ErrorDetails(code="invalid_argument")
+
+
+class LifecycleError(SonosifyError):
+    @override
+    def error_details(self) -> ErrorDetails:
+        return ErrorDetails(code="lifecycle_error")
 
 
 class UnsupportedFeatureError(SonosifyError):
     @override
-    def error_details(self) -> dict[str, object]:
-        return {"code": "unsupported_feature"}
+    def error_details(self) -> ErrorDetails:
+        return ErrorDetails(code="unsupported_feature")
 
 
 class DiscoveryError(SonosifyError):
     @override
-    def error_details(self) -> dict[str, object]:
-        return {"code": "discovery_error"}
+    def error_details(self) -> ErrorDetails:
+        return ErrorDetails(code="discovery_error")
 
 
 class NetworkError(SonosifyError):
     @override
-    def error_details(self) -> dict[str, object]:
-        return {"code": "network_error"}
+    def error_details(self) -> ErrorDetails:
+        return ErrorDetails(code="network_error")
 
 
 class LocalAPIError(SonosifyError):
@@ -52,11 +76,11 @@ class LocalAPIError(SonosifyError):
         return dict(self._response)
 
     @override
-    def error_details(self) -> dict[str, object]:
-        details: dict[str, object] = {"code": "local_api_error"}
-        if error_code := self._response.get("errorCode"):
-            details["sonos_code"] = error_code
-        return details
+    def error_details(self) -> ErrorDetails:
+        error_code = self._response.get("errorCode")
+        return ErrorDetails(
+            code="local_api_error", sonos_code=str(error_code) if error_code else None
+        )
 
 
 class SpeakerNotFoundError(SonosifyError):
@@ -69,11 +93,8 @@ class SpeakerNotFoundError(SonosifyError):
         return self._query
 
     @override
-    def error_details(self) -> dict[str, object]:
-        details: dict[str, object] = {"code": "speaker_not_found"}
-        if self.query is not None:
-            details["query"] = self.query
-        return details
+    def error_details(self) -> ErrorDetails:
+        return ErrorDetails(code="speaker_not_found", query=self.query)
 
 
 class AmbiguousSpeakerError(SonosifyError):
@@ -93,12 +114,10 @@ class AmbiguousSpeakerError(SonosifyError):
         return self._matches
 
     @override
-    def error_details(self) -> dict[str, object]:
-        return {
-            "code": "ambiguous_speaker",
-            "query": self.query,
-            "matches": list(self.matches),
-        }
+    def error_details(self) -> ErrorDetails:
+        return ErrorDetails(
+            code="ambiguous_speaker", query=self.query, matches=self.matches
+        )
 
 
 class SubscriptionError(SonosifyError):
@@ -111,8 +130,8 @@ class SubscriptionError(SonosifyError):
         return self._services
 
     @override
-    def error_details(self) -> dict[str, object]:
-        return {"code": "subscription_error", "services": list(self.services)}
+    def error_details(self) -> ErrorDetails:
+        return ErrorDetails(code="subscription_error", services=self.services)
 
 
 class UPnPError(SonosifyError):
@@ -133,9 +152,7 @@ class UPnPError(SonosifyError):
         return self._description
 
     @override
-    def error_details(self) -> dict[str, object]:
-        return {
-            "code": "upnp_error",
-            "upnp_code": self.code,
-            "description": self.description,
-        }
+    def error_details(self) -> ErrorDetails:
+        return ErrorDetails(
+            code="upnp_error", upnp_code=self.code, description=self.description
+        )

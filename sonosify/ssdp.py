@@ -3,7 +3,7 @@ import select
 import socket
 import time
 
-from .parsing import _parse_headers
+from .parsing import parse_headers
 
 _SSDP_ADDRESS = ("239.255.255.250", 1900)
 _ANY_ADDRESS = "0.0.0.0"
@@ -21,10 +21,7 @@ _SSDP_SEARCH_MESSAGE = "\r\n".join(
 ).encode()
 
 
-def _find_player_locations(timeout_seconds: float) -> set[str]:
-    # Windows commonly prefers a virtual adapter for multicast, and Debian maps the
-    # hostname to a loopback address. Send from every local IPv4 address as well as
-    # the default route, under one deadline so extra adapters add no latency.
+def find_player_locations(timeout_seconds: float) -> set[str]:
     locations: set[str] = set()
     sockets: list[socket.socket] = []
     try:
@@ -55,7 +52,7 @@ def _find_player_locations(timeout_seconds: float) -> set[str]:
                     data, _ = sock.recvfrom(65535)
                 except BlockingIOError:
                     continue
-                _, headers = _parse_headers(data.decode(errors="ignore"))
+                _, headers = parse_headers(data.decode(errors="ignore"))
                 location = headers.get("location")
                 if location:
                     locations.add(location)

@@ -77,6 +77,13 @@ exactly that device.
 | Audio clips | `play_pcm`, `play_audio_clip`, `play_audio_clip_data`, `stream_audio_clip` |
 | Events | `watch` |
 
+- `seek` takes a position within the track as `H:MM:SS`.
+- `room_name` is the name from the last discovery and empty without one;
+  `get_room_name()` asks the speaker.
+- `open_favorite` appends playlists and albums to the queue and plays them from
+  there. Favorites that are mere shortcuts into a music service have no audio of
+  their own and raise `UnsupportedFeatureError`.
+
 ## Live events
 
 `watch()` streams typed events as they happen. By default it covers playback and
@@ -104,6 +111,8 @@ asyncio.run(main())
 - **Events match the room's commands.** Playback, queue, and group volume events come
   from the group coordinator and follow it when the groups change.
 - **Fields can be `None`.** An event only carries the values that changed.
+- **`values` keeps everything.** It holds the raw payload, including variables without
+  a typed field and the channels of a stereo pair, such as `Volume:LF`.
 - **Subscriptions renew themselves.** If renewal fails, the stream yields
   `SubscriptionLost`, then `SubscriptionRestored` once it recovers. Events in
   between are lost, so re-read the state you need.
@@ -156,9 +165,18 @@ If your audio plays outside of Sonos, `duck()` lowers the music meanwhile and
 
 ## Errors
 
-Failures of players and the network derive from `SonosifyError`, whose
-`error_details()` returns a dictionary with a stable machine-readable `code`. Invalid
-arguments raise `ValueError`, and elapsed timeouts of clip methods `TimeoutError`.
+Every error that sonosify raises itself derives from `SonosifyError`. Its
+`error_details()` returns an `ErrorDetails` record with a stable machine-readable
+`code`; `error_details().model_dump(mode="json", exclude_none=True)` turns it into JSON
+data.
+
+- Players and the network: `NetworkError`, `LocalAPIError`, `UPnPError`,
+  `DiscoveryError`, `SpeakerNotFoundError`, and others.
+- Invalid arguments: `InvalidArgumentError`. It is also a `ValueError`, which is what
+  Python and Pydantic raise for unknown enum values and invalid options.
+- Using a closed client, controller, or stream: `LifecycleError`.
+
+Elapsed timeouts of clip methods raise `TimeoutError`.
 
 The package ships its type information (`py.typed`).
 
@@ -178,4 +196,5 @@ uv run python examples/group.py join Kitchen "Living Room"
 
 [Changelog](https://github.com/mathisarends/sonosify/blob/main/CHANGELOG.md) ·
 [Contributing](https://github.com/mathisarends/sonosify/blob/main/CONTRIBUTING.md) ·
+[Design notes](https://github.com/mathisarends/sonosify/blob/main/docs/design-notes.md) ·
 [MIT License](https://github.com/mathisarends/sonosify/blob/main/LICENSE)

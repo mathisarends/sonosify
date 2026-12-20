@@ -1,8 +1,10 @@
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterable, Awaitable, Callable
 
-from .media import _StreamedAudio
-from .models import AudioClip
+from sonosify.errors import InvalidArgumentError, LifecycleError
+
+from .media import StreamedAudio
+from .models import AudioClip, has_finished
 from .server import AudioClipServer
 from .websocket import AudioClipWebSocket
 
@@ -11,7 +13,7 @@ class AudioClipStream:
     def __init__(
         self,
         *,
-        streamed: _StreamedAudio,
+        streamed: StreamedAudio,
         server: AudioClipServer,
         token: str,
         websocket: AudioClipWebSocket,
@@ -38,7 +40,7 @@ class AudioClipStream:
     @property
     def clip(self) -> AudioClip:
         if self._clip is None:
-            raise RuntimeError("audio clip has not been loaded yet")
+            raise LifecycleError("audio clip has not been loaded yet")
         return self._clip
 
     @property
@@ -67,14 +69,13 @@ class AudioClipStream:
         async with self._lock:
             self._ensure_writable()
             if self._written_bytes == 0:
-                raise ValueError("audio clip stream must not be empty")
+                raise InvalidArgumentError("audio clip stream must not be empty")
             if self._clip is None:
                 await self._start()
             await self._streamed.finish()
             self._ended = True
 
     async def abort(self) -> None:
-        # Wake writers waiting for queue space before waiting for their lock.
         self._streamed.close()
         async with self._lock:
             if self._aborted:
@@ -93,7 +94,7 @@ class AudioClipStream:
         self, *, timeout_seconds: float | None = None
     ) -> AudioClip:
         clip = self.clip
-        if not clip._is_terminal:
+        if not has_finished(clip):
             finished = self._websocket.wait_for_audio_clip(
                 clip.id, timeout_seconds=timeout_seconds
             )
@@ -114,7 +115,6 @@ class AudioClipStream:
 
     async def _start(self) -> None:
         try:
-            # Make buffered audio available before the player can request it.
             prefix = b"".join(self._prefix)
             self._prefix.clear()
             await self._streamed.put(prefix)
@@ -127,8 +127,54 @@ class AudioClipStream:
 
     def _ensure_writable(self) -> None:
         if self._aborted:
-            raise RuntimeError("audio clip stream was aborted")
+            raise LifecycleError("audio clip stream was aborted")
         if self._closed:
-            raise RuntimeError("audio clip stream was closed")
+            raise LifecycleError("audio clip stream was closed")
         if self._ended:
-            raise RuntimeError("audio clip stream has ended")
+            raise LifecycleError("audio clip stream has ended")
+
+
+async def play_pcm_through(
+    stream: AudioClipStream,
+    chunks: AsyncIterable[bytes],
+    *,
+    header: bytes,
+    frame_size: int,
+) -> AudioClip:
+    header_write = asyncio.create_task(stream.write(header))
+    producer = asyncio.create_task(
+        _write_pcm(stream, chunks, header_write=header_write, frame_size=frame_size)
+    )
+    finished = asyncio.create_task(stream._wait_for_loaded_clip())
+    try:
+        await header_write
+        done, _ = await asyncio.wait(
+            (producer, finished), return_when=asyncio.FIRST_COMPLETED
+        )
+        if finished in done:
+            return finished.result()
+        await producer
+        return await finished
+    finally:
+        for task in (producer, finished, header_write):
+            task.cancel()
+        await asyncio.gather(producer, finished, header_write, return_exceptions=True)
+
+
+async def _write_pcm(
+    stream: AudioClipStream,
+    chunks: AsyncIterable[bytes],
+    *,
+    header_write: asyncio.Task[None],
+    frame_size: int,
+) -> None:
+    written = 0
+    async for chunk in chunks:
+        await header_write
+        await stream.write(chunk)
+        written += len(chunk)
+    if not written:
+        raise InvalidArgumentError("PCM stream must not be empty")
+    if written % frame_size:
+        raise InvalidArgumentError("PCM stream ended with an incomplete frame")
+    await stream.end()

@@ -83,6 +83,6 @@ class AudioClip(BaseModel):
     status: ClipStatus | None = None
     error_code: str = ""
 
-    @property
-    def _is_terminal(self) -> bool:
-        return self.status in _TERMINAL_CLIP_STATES
+
+def has_finished(clip: AudioClip) -> bool:
+    return clip.status in _TERMINAL_CLIP_STATES

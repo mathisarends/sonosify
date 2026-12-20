@@ -9,10 +9,12 @@ from sonosify import (
     AudioClipStream,
     ClipContentType,
     ClipStatus,
+    InvalidArgumentError,
+    LifecycleError,
     NetworkError,
 )
 from sonosify.clip.media import (
-    _StreamedAudio,  # smelt: ignore[TST002] -- the hand-off the stream is built around
+    StreamedAudio,
 )
 
 
@@ -24,7 +26,7 @@ class _WebSocket:
 
 
 class _Server:
-    def __init__(self, streamed: _StreamedAudio) -> None:
+    def __init__(self, streamed: StreamedAudio) -> None:
         self._streamed = streamed
 
     def remove(self, token: str) -> None:
@@ -48,15 +50,14 @@ def _clip(clip_id: str = "clip-1", status: ClipStatus | None = None) -> AudioCli
     return AudioClip(id=clip_id, name="test", app_id="test", status=status)
 
 
-async def _chunks(streamed: _StreamedAudio, count: int) -> list[bytes]:
+async def _chunks(streamed: StreamedAudio, count: int) -> list[bytes]:
     def read() -> list[bytes]:
         return list(itertools.islice(streamed.iter_chunks(), count))
 
     return await asyncio.wait_for(asyncio.to_thread(read), timeout=2.0)
 
 
-async def _fill(handle: AudioClipStream) -> asyncio.Task[None]:
-    """Write until the bounded buffer holds one writer back, and return its task."""
+async def _fill_until_a_writer_blocks(handle: AudioClipStream) -> asyncio.Task[None]:
     while True:
         writer = asyncio.create_task(handle.write(b"buffered"))
         await asyncio.sleep(0)
@@ -70,13 +71,13 @@ def player() -> _Player:
 
 
 @pytest.fixture
-async def streamed() -> _StreamedAudio:
-    return _StreamedAudio(ClipContentType.WAV)
+async def streamed() -> StreamedAudio:
+    return StreamedAudio(ClipContentType.WAV)
 
 
 @pytest.fixture
 def open_stream(
-    player: _Player, streamed: _StreamedAudio
+    player: _Player, streamed: StreamedAudio
 ) -> Callable[..., AudioClipStream]:
     def open_stream(
         *,
@@ -100,7 +101,7 @@ def open_stream(
 async def test_stream_defers_load_until_prebuffer_threshold(
     open_stream: Callable[..., AudioClipStream],
     player: _Player,
-    streamed: _StreamedAudio,
+    streamed: StreamedAudio,
 ) -> None:
     handle = open_stream(prebuffer_bytes=6)
 
@@ -123,15 +124,15 @@ async def test_stream_has_no_clip_before_it_is_loaded(
 ) -> None:
     handle = open_stream(prebuffer_bytes=6)
 
-    with pytest.raises(RuntimeError, match="not been loaded"):
+    with pytest.raises(LifecycleError, match="not been loaded"):
         _ = handle.clip
 
 
 async def test_stream_queue_applies_backpressure(
-    open_stream: Callable[..., AudioClipStream], streamed: _StreamedAudio
+    open_stream: Callable[..., AudioClipStream], streamed: StreamedAudio
 ) -> None:
     handle = open_stream()
-    blocked = await _fill(handle)
+    blocked = await _fill_until_a_writer_blocks(handle)
 
     await _chunks(streamed, 1)
     await asyncio.wait_for(blocked, timeout=1.0)
@@ -154,7 +155,7 @@ async def test_stream_abort_is_idempotent_before_and_after_load(
     await handle.abort()
     await handle.abort()
 
-    with pytest.raises(RuntimeError, match="aborted"):
+    with pytest.raises(LifecycleError, match="aborted"):
         await handle.write(b"later")
     assert player.cancellations == cancellations
 
@@ -162,15 +163,15 @@ async def test_stream_abort_is_idempotent_before_and_after_load(
 async def test_stream_rejects_empty_end(
     open_stream: Callable[..., AudioClipStream],
 ) -> None:
-    with pytest.raises(ValueError, match="must not be empty"):
+    with pytest.raises(InvalidArgumentError, match="must not be empty"):
         await open_stream().end()
 
 
 async def test_stream_write_fails_after_player_disconnect(
-    open_stream: Callable[..., AudioClipStream], streamed: _StreamedAudio
+    open_stream: Callable[..., AudioClipStream], streamed: StreamedAudio
 ) -> None:
     handle = open_stream()
-    streamed.mark_disconnected()
+    streamed.mark_disconnected_threadsafe()
 
     with pytest.raises(NetworkError, match="disconnected"):
         await handle.write(b"audio")
@@ -182,17 +183,17 @@ async def test_stream_close_rejects_later_writes(
     handle = open_stream(prebuffer_bytes=100)
     handle.close()
 
-    with pytest.raises(RuntimeError, match="closed"):
+    with pytest.raises(LifecycleError, match="closed"):
         await handle.write(b"audio")
 
 
 async def test_abort_unblocks_a_writer_with_a_full_buffer(
     open_stream: Callable[..., AudioClipStream],
     player: _Player,
-    streamed: _StreamedAudio,
+    streamed: StreamedAudio,
 ) -> None:
     handle = open_stream()
-    writer = await _fill(handle)
+    writer = await _fill_until_a_writer_blocks(handle)
 
     await asyncio.wait_for(handle.abort(), timeout=1.0)
 
@@ -205,11 +206,11 @@ async def test_abort_unblocks_a_writer_with_a_full_buffer(
 @pytest.mark.parametrize("ending", [False, True])
 async def test_cancelled_write_or_end_cleans_up_pending_queue_tasks(
     open_stream: Callable[..., AudioClipStream],
-    streamed: _StreamedAudio,
+    streamed: StreamedAudio,
     ending: bool,
 ) -> None:
     handle = open_stream()
-    filler = await _fill(handle)
+    filler = await _fill_until_a_writer_blocks(handle)
     filler.cancel()
     await asyncio.wait_for(asyncio.gather(filler, return_exceptions=True), timeout=1.0)
     previous_tasks = asyncio.all_tasks()
@@ -234,7 +235,7 @@ async def test_cancelled_write_or_end_cleans_up_pending_queue_tasks(
 @pytest.mark.parametrize("cancel_wait", [False, True])
 async def test_interrupted_completion_wait_leaves_stream_writable(
     open_stream: Callable[..., AudioClipStream],
-    streamed: _StreamedAudio,
+    streamed: StreamedAudio,
     cancel_wait: bool,
 ) -> None:
     started = asyncio.Event()
@@ -272,7 +273,7 @@ async def test_interrupted_completion_wait_leaves_stream_writable(
 
 
 async def test_prebuffer_is_available_before_load_and_can_exceed_queue_capacity(
-    open_stream: Callable[..., AudioClipStream], streamed: _StreamedAudio
+    open_stream: Callable[..., AudioClipStream], streamed: StreamedAudio
 ) -> None:
     received: list[bytes] = []
 
@@ -288,46 +289,74 @@ async def test_prebuffer_is_available_before_load_and_can_exceed_queue_capacity(
     assert handle.id == "clip-1"
 
 
-@pytest.mark.parametrize("operation", ["fetch", "finish"])
-@pytest.mark.parametrize("reason", ["close", "abort", "disconnect", "server"])
-async def test_stream_waiters_wake_when_stream_becomes_unavailable(
-    open_stream: Callable[..., AudioClipStream],
-    streamed: _StreamedAudio,
-    operation: str,
-    reason: str,
+async def _make_unavailable(
+    reason: str, stream: AudioClipStream, streamed: StreamedAudio
 ) -> None:
-    finish_wait_cancelled = asyncio.Event()
-
-    class PendingWebSocket:
-        async def wait_for_audio_clip(
-            self, clip_id: str, *, timeout_seconds: float | None = None
-        ) -> AudioClip:
-            try:
-                return await asyncio.Future()
-            finally:
-                finish_wait_cancelled.set()
-
-    stream = open_stream(websocket=PendingWebSocket())
-    await stream.write(b"audio")
-    pending = asyncio.create_task(
-        stream.wait_until_fetched()
-        if operation == "fetch"
-        else stream.wait_until_finished()
-    )
-    # Let the waiter start before the stream becomes unavailable.
-    await asyncio.sleep(0.01)
     match reason:
         case "close":
             stream.close()
         case "abort":
             await stream.abort()
         case "disconnect":
-            streamed.mark_disconnected()
+            streamed.mark_disconnected_threadsafe()
         case "server":
             streamed.close()
 
-    with pytest.raises(
-        NetworkError, match="disconnected" if reason == "disconnect" else "closed"
-    ):
+
+_UNAVAILABLE = pytest.mark.parametrize(
+    ("reason", "message"),
+    [
+        ("close", "closed"),
+        ("abort", "closed"),
+        ("disconnect", "disconnected"),
+        ("server", "closed"),
+    ],
+)
+
+
+@_UNAVAILABLE
+async def test_fetch_waiter_wakes_when_stream_becomes_unavailable(
+    open_stream: Callable[..., AudioClipStream],
+    streamed: StreamedAudio,
+    reason: str,
+    message: str,
+) -> None:
+    stream = open_stream()
+    await stream.write(b"audio")
+    pending = asyncio.create_task(stream.wait_until_fetched())
+    await asyncio.sleep(0)
+    await _make_unavailable(reason, stream, streamed)
+
+    with pytest.raises(NetworkError, match=message):
         await asyncio.wait_for(pending, timeout=1)
-    assert finish_wait_cancelled.is_set() is (operation == "finish")
+
+
+@_UNAVAILABLE
+async def test_finish_waiter_wakes_when_stream_becomes_unavailable(
+    open_stream: Callable[..., AudioClipStream],
+    streamed: StreamedAudio,
+    reason: str,
+    message: str,
+) -> None:
+    waiting = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    class PendingWebSocket:
+        async def wait_for_audio_clip(
+            self, clip_id: str, *, timeout_seconds: float | None = None
+        ) -> AudioClip:
+            waiting.set()
+            try:
+                return await asyncio.Future()
+            finally:
+                cancelled.set()
+
+    stream = open_stream(websocket=PendingWebSocket())
+    await stream.write(b"audio")
+    pending = asyncio.create_task(stream.wait_until_finished())
+    await asyncio.wait_for(waiting.wait(), timeout=1)
+    await _make_unavailable(reason, stream, streamed)
+
+    with pytest.raises(NetworkError, match=message):
+        await asyncio.wait_for(pending, timeout=1)
+    assert cancelled.is_set()

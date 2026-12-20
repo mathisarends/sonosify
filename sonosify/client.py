@@ -1,10 +1,17 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterable, Awaitable, Callable, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    Awaitable,
+    Callable,
+    Mapping,
+    Sequence,
+)
 from contextlib import AsyncExitStack
+from types import MappingProxyType
 from typing import Self
-from xml.etree import ElementTree
 
 import httpx2
 
@@ -15,18 +22,24 @@ from .clip import (
     ClipContentType,
     HostedAudioClip,
 )
-from .clip.player import _AudioClipPlayer
-from .clip.websocket import AudioClipWebSocket
+from .clip.player import AudioClipPlayer
 from .didl import (
+    parse_device_uid,
     parse_favorites,
     parse_queue,
     parse_track_metadata,
     radio_metadata,
     radio_uri,
 )
-from .errors import LocalAPIError, NetworkError, UnsupportedFeatureError
+from .errors import (
+    InvalidArgumentError,
+    LifecycleError,
+    LocalAPIError,
+    NetworkError,
+    UnsupportedFeatureError,
+)
 from .events import DEFAULT_SERVICES, EventService, SonosEvent
-from .events.subscription import _EventSubscription
+from .events.subscription import EventSubscription
 from .models import (
     Favorite,
     PlaybackState,
@@ -37,19 +50,18 @@ from .models import (
     Track,
     TransportInfo,
 )
-from .parsing import _local_name
-from .playback import _play_mode, _repeat_from_play_mode
-from .protocol import _ControlNamespace, _duck_options, _UPnPService
+from .playback import play_mode_for, repeat_from_play_mode
+from .protocol import UPnPService
 from .soap import soap_call
 
 DEFAULT_TIMEOUT_SECONDS = 15.0
 
-# Playlists and albums hold tracks; a player only accepts them through its queue.
-_CONTAINER_URI_PREFIXES = (
+_QUEUE_ONLY_URI_PREFIXES = (
     "x-rincon-cpcontainer:",
     "x-rincon-playlist:",
     "file:///jffs/settings/savedqueues.rsq#",
 )
+_NO_ARGS: Mapping[str, object] = MappingProxyType({})
 
 
 class SpeakerClient:
@@ -65,13 +77,6 @@ class SpeakerClient:
         resolve_transport: Callable[[], Awaitable[SpeakerClient]] | None = None,
         on_group_change: Callable[[], None] | None = None,
     ) -> None:
-        """Control the player at ``ip``.
-
-        ``resolve_transport`` returns the client of the current group coordinator,
-        which receives transport, queue and group-volume commands. Without it the
-        player addresses itself. ``on_group_change`` runs whenever that coordinator
-        may have changed.
-        """
         self._ip = ip
         self._port = port
         self._uid = uid
@@ -87,13 +92,12 @@ class SpeakerClient:
             if http_client is None
             else http_client
         )
-        self._websocket = AudioClipWebSocket(ip, timeout_seconds=timeout_seconds)
-        self._clips = _AudioClipPlayer(
+        self._clips = AudioClipPlayer(
             ip,
-            websocket=self._websocket,
+            timeout_seconds=timeout_seconds,
             resolve_player_id=self._get_or_fetch_player_id,
         )
-        self._event_subscriptions: set[_EventSubscription] = set()
+        self._event_subscriptions: set[EventSubscription] = set()
 
     async def __aenter__(self) -> Self:
         self._ensure_open()
@@ -141,10 +145,6 @@ class SpeakerClient:
 
     @property
     def room_name(self) -> str:
-        """Room name as of the last discovery, or empty without one.
-
-        ``get_room_name()`` asks the player instead.
-        """
         return self._room_name
 
     @property
@@ -159,7 +159,6 @@ class SpeakerClient:
             async with AsyncExitStack() as cleanup:
                 if self._owns_client:
                     cleanup.push_async_callback(self._http.aclose)
-                cleanup.push_async_callback(self._websocket.close)
                 cleanup.push_async_callback(self._clips.close)
                 for subscription in self._event_subscriptions:
                     cleanup.push_async_callback(subscription.close)
@@ -232,77 +231,6 @@ class SpeakerClient:
             local_host=local_host,
         )
 
-    async def play(self) -> None:
-        await self._av_transport("Play", Speed="1")
-
-    async def pause(self) -> None:
-        await self._av_transport("Pause")
-
-    async def stop(self) -> None:
-        await self._av_transport("Stop")
-
-    async def next(self) -> None:
-        await self._av_transport("Next")
-
-    async def previous(self) -> None:
-        await self._av_transport("Previous")
-
-    async def seek_queue(self, position: int) -> None:
-        await self._av_transport("Seek", Unit="TRACK_NR", Target=str(position))
-
-    async def seek(self, position: str) -> None:
-        """Seek to an ``H:MM:SS`` position within the current track."""
-        await self._av_transport("Seek", Unit="REL_TIME", Target=position)
-
-    async def get_play_mode(self) -> PlayMode:
-        result = await self._av_transport("GetTransportSettings")
-        mode = result.get("PlayMode", PlayMode.NORMAL)
-        try:
-            return PlayMode(mode)
-        except ValueError as exc:
-            raise LocalAPIError(f"player reported unknown play mode {mode!r}") from exc
-
-    async def set_play_mode(self, mode: PlayMode | str) -> None:
-        mode = PlayMode(mode.upper())
-        await self._av_transport("SetPlayMode", NewPlayMode=mode.value)
-
-    async def set_shuffle(self, enabled: bool) -> PlayMode:
-        current = await self.get_play_mode()
-        repeat = _repeat_from_play_mode(current)
-        mode = _play_mode(enabled, repeat)
-        await self.set_play_mode(mode)
-        return mode
-
-    async def set_repeat(self, repeat: RepeatMode | str) -> PlayMode:
-        repeat = RepeatMode(repeat)
-        current = await self.get_play_mode()
-        mode = _play_mode(current.startswith("SHUFFLE"), repeat)
-        await self.set_play_mode(mode)
-        return mode
-
-    async def get_crossfade(self) -> bool:
-        result = await self._av_transport("GetCrossfadeMode")
-        return result.get("CrossfadeMode") == "1"
-
-    async def set_crossfade(self, enabled: bool) -> None:
-        await self._av_transport(
-            "SetCrossfadeMode", CrossfadeMode="1" if enabled else "0"
-        )
-
-    async def configure_sleep_timer(self, duration: str | None) -> None:
-        await self._av_transport(
-            "ConfigureSleepTimer", NewSleepTimerDuration=duration or ""
-        )
-
-    async def play_uri(self, uri: str, *, title: str = "", radio: bool = False) -> None:
-        if radio:
-            uri = radio_uri(uri)
-        metadata = radio_metadata(title or uri, uri) if radio else ""
-        await self._av_transport(
-            "SetAVTransportURI", CurrentURI=uri, CurrentURIMetaData=metadata
-        )
-        await self.play()
-
     async def open(
         self,
         value: str | Favorite,
@@ -326,6 +254,42 @@ class SpeakerClient:
         await self.play_uri(value, title=title, radio=radio)
         return None
 
+    async def line_in(self, source: SpeakerInfo | str | None = None) -> None:
+        source_uid = self._source_uid(source)
+        await self.play_uri(f"x-rincon-stream:{source_uid}")
+
+    async def tv(self) -> None:
+        if not self._uid:
+            raise InvalidArgumentError(
+                "tv playback requires a SpeakerClient created from a "
+                "discovered SpeakerInfo with uid"
+            )
+        await self.play_uri(f"x-sonos-htastream:{self._uid}:spdif")
+
+    async def play_uri(self, uri: str, *, title: str = "", radio: bool = False) -> None:
+        if radio:
+            uri = radio_uri(uri)
+        metadata = radio_metadata(title or uri, uri) if radio else ""
+        await self._av_transport(
+            "SetAVTransportURI",
+            {"CurrentURI": uri, "CurrentURIMetaData": metadata},
+        )
+        await self.play()
+
+    async def open_favorite(self, favorite: Favorite) -> None:
+        _require_playable(favorite)
+        if favorite.uri.startswith(_QUEUE_ONLY_URI_PREFIXES):
+            await self.enqueue_uri(favorite.uri, metadata=favorite.metadata, play=True)
+            return
+        await self._av_transport(
+            "SetAVTransportURI",
+            {
+                "CurrentURI": favorite.uri,
+                "CurrentURIMetaData": favorite.metadata,
+            },
+        )
+        await self.play()
+
     async def enqueue_uri(
         self,
         uri: str,
@@ -336,10 +300,12 @@ class SpeakerClient:
     ) -> int | None:
         result = await self._av_transport(
             "AddURIToQueue",
-            EnqueuedURI=uri,
-            EnqueuedURIMetaData=metadata,
-            DesiredFirstTrackNumberEnqueued="0",
-            EnqueueAsNext="1" if next_ else "0",
+            {
+                "EnqueuedURI": uri,
+                "EnqueuedURIMetaData": metadata,
+                "DesiredFirstTrackNumberEnqueued": "0",
+                "EnqueueAsNext": "1" if next_ else "0",
+            },
         )
         value = result.get("FirstTrackNumberEnqueued")
         position = int(value) if value and value.isdigit() else None
@@ -348,38 +314,90 @@ class SpeakerClient:
             player_id = await transport._get_or_fetch_player_id()
             await self._av_transport(
                 "SetAVTransportURI",
-                CurrentURI=f"x-rincon-queue:{player_id}#0",
-                CurrentURIMetaData="",
+                {
+                    "CurrentURI": f"x-rincon-queue:{player_id}#0",
+                    "CurrentURIMetaData": "",
+                },
             )
             await self.seek_queue(position)
             await self.play()
         return position
 
-    async def line_in(self, source: SpeakerInfo | str | None = None) -> None:
-        source_uid = self._source_uid(source)
-        await self.play_uri(f"x-rincon-stream:{source_uid}")
+    async def play(self) -> None:
+        await self._av_transport("Play", {"Speed": "1"})
 
-    async def tv(self) -> None:
-        if not self._uid:
-            raise ValueError(
-                "tv playback requires a SpeakerClient created from a "
-                "discovered SpeakerInfo with uid"
-            )
-        await self.play_uri(f"x-sonos-htastream:{self._uid}:spdif")
+    async def pause(self) -> None:
+        await self._av_transport("Pause")
+
+    async def stop(self) -> None:
+        await self._av_transport("Stop")
+
+    async def next(self) -> None:
+        await self._av_transport("Next")
+
+    async def previous(self) -> None:
+        await self._av_transport("Previous")
+
+    async def seek_queue(self, position: int) -> None:
+        await self._av_transport("Seek", {"Unit": "TRACK_NR", "Target": str(position)})
+
+    async def seek(self, position: str) -> None:
+        await self._av_transport("Seek", {"Unit": "REL_TIME", "Target": position})
+
+    async def set_shuffle(self, enabled: bool) -> PlayMode:
+        current = await self.get_play_mode()
+        repeat = repeat_from_play_mode(current)
+        mode = play_mode_for(enabled, repeat)
+        await self.set_play_mode(mode)
+        return mode
+
+    async def set_repeat(self, repeat: RepeatMode | str) -> PlayMode:
+        repeat = RepeatMode(repeat)
+        current = await self.get_play_mode()
+        mode = play_mode_for(current.startswith("SHUFFLE"), repeat)
+        await self.set_play_mode(mode)
+        return mode
+
+    async def get_play_mode(self) -> PlayMode:
+        result = await self._av_transport("GetTransportSettings")
+        mode = result.get("PlayMode", PlayMode.NORMAL)
+        try:
+            return PlayMode(mode)
+        except ValueError as exc:
+            raise LocalAPIError(f"player reported unknown play mode {mode!r}") from exc
+
+    async def set_play_mode(self, mode: PlayMode | str) -> None:
+        mode = PlayMode(mode.upper())
+        await self._av_transport("SetPlayMode", {"NewPlayMode": mode.value})
+
+    async def get_crossfade(self) -> bool:
+        result = await self._av_transport("GetCrossfadeMode")
+        return result.get("CrossfadeMode") == "1"
+
+    async def set_crossfade(self, enabled: bool) -> None:
+        await self._av_transport(
+            "SetCrossfadeMode", {"CrossfadeMode": "1" if enabled else "0"}
+        )
+
+    async def configure_sleep_timer(self, duration: str | None) -> None:
+        await self._av_transport(
+            "ConfigureSleepTimer", {"NewSleepTimerDuration": duration or ""}
+        )
 
     async def get_volume(self) -> int:
-        result = await self._rendering("GetVolume", Channel="Master")
+        result = await self._rendering("GetVolume", {"Channel": "Master"})
         return int(result.get("CurrentVolume", "0"))
 
     async def set_volume(self, volume: int) -> None:
         volume = max(0, min(100, volume))
-        await self._rendering("SetVolume", Channel="Master", DesiredVolume=str(volume))
+        await self._rendering(
+            "SetVolume", {"Channel": "Master", "DesiredVolume": str(volume)}
+        )
 
     async def adjust_volume(self, delta: int) -> int:
         result = await self._rendering(
             "SetRelativeVolume",
-            Channel="Master",
-            Adjustment=str(max(-100, min(100, delta))),
+            {"Channel": "Master", "Adjustment": str(max(-100, min(100, delta)))},
         )
         return int(result["NewVolume"])
 
@@ -389,44 +407,34 @@ class SpeakerClient:
 
     async def set_group_volume(self, volume: int) -> None:
         volume = max(0, min(100, volume))
-        await self._group_rendering("SetGroupVolume", DesiredVolume=str(volume))
+        await self._group_rendering("SetGroupVolume", {"DesiredVolume": str(volume)})
 
     async def adjust_group_volume(self, delta: int) -> int:
-        # The player scales its rooms by the proportions of the last snapshot, which
-        # are outdated once a single room changed its volume.
         await self._group_rendering("SnapshotGroupVolume")
         result = await self._group_rendering(
-            "SetRelativeGroupVolume", Adjustment=str(max(-100, min(100, delta)))
+            "SetRelativeGroupVolume", {"Adjustment": str(max(-100, min(100, delta)))}
         )
         return int(result["NewVolume"])
-
-    async def get_mute(self) -> bool:
-        result = await self._rendering("GetMute", Channel="Master")
-        return result.get("CurrentMute") == "1"
-
-    async def set_mute(self, muted: bool) -> None:
-        await self._rendering(
-            "SetMute", Channel="Master", DesiredMute="1" if muted else "0"
-        )
 
     async def toggle_mute(self) -> bool:
         muted = not await self.get_mute()
         await self.set_mute(muted)
         return muted
 
+    async def get_mute(self) -> bool:
+        result = await self._rendering("GetMute", {"Channel": "Master"})
+        return result.get("CurrentMute") == "1"
+
+    async def set_mute(self, muted: bool) -> None:
+        await self._rendering(
+            "SetMute", {"Channel": "Master", "DesiredMute": "1" if muted else "0"}
+        )
+
     async def duck(self, duration_millis: int | None = None) -> None:
-        await self._player_volume("duck", _duck_options(duration_millis))
+        await self._clips.duck(duration_millis)
 
     async def unduck(self) -> None:
-        await self._player_volume("unduck", {})
-
-    async def get_transport_info(self) -> TransportInfo:
-        result = await self._av_transport("GetTransportInfo")
-        return TransportInfo.model_validate(result)
-
-    async def get_position_info(self) -> PositionInfo:
-        result = await self._av_transport("GetPositionInfo")
-        return PositionInfo.model_validate(result)
+        await self._clips.unduck()
 
     async def now_playing(self) -> PlaybackState:
         requests = (
@@ -454,15 +462,25 @@ class SpeakerClient:
             track_duration=position.track_duration,
         )
 
+    async def get_transport_info(self) -> TransportInfo:
+        result = await self._av_transport("GetTransportInfo")
+        return TransportInfo.model_validate(result)
+
+    async def get_position_info(self) -> PositionInfo:
+        result = await self._av_transport("GetPositionInfo")
+        return PositionInfo.model_validate(result)
+
     async def queue(self, *, start: int = 0, count: int = 100) -> list[Track]:
         result = await self._content_directory(
             "Browse",
-            ObjectID="Q:0",
-            BrowseFlag="BrowseDirectChildren",
-            Filter="*",
-            StartingIndex=str(start),
-            RequestedCount=str(count),
-            SortCriteria="",
+            {
+                "ObjectID": "Q:0",
+                "BrowseFlag": "BrowseDirectChildren",
+                "Filter": "*",
+                "StartingIndex": str(start),
+                "RequestedCount": str(count),
+                "SortCriteria": "",
+            },
         )
         return parse_queue(result.get("Result", ""), first_position=start + 1)
 
@@ -470,44 +488,29 @@ class SpeakerClient:
         await self._av_transport("RemoveAllTracksFromQueue")
 
     async def remove_queue_item(self, position: int) -> None:
-        await self._av_transport("RemoveTrackFromQueue", ObjectID=f"Q:0/{position}")
+        await self._av_transport(
+            "RemoveTrackFromQueue", {"ObjectID": f"Q:0/{position}"}
+        )
 
     async def favorites(self) -> list[Favorite]:
         result = await self._content_directory(
             "Browse",
-            ObjectID="FV:2",
-            BrowseFlag="BrowseDirectChildren",
-            Filter="*",
-            StartingIndex="0",
-            RequestedCount="1000",
-            SortCriteria="",
+            {
+                "ObjectID": "FV:2",
+                "BrowseFlag": "BrowseDirectChildren",
+                "Filter": "*",
+                "StartingIndex": "0",
+                "RequestedCount": "1000",
+                "SortCriteria": "",
+            },
         )
         return parse_favorites(result.get("Result", ""))
-
-    async def open_favorite(self, favorite: Favorite) -> None:
-        """Play a favorite now.
-
-        Playlists and albums are appended to the queue and played from there.
-        Favorites that are mere shortcuts into a music service have no audio of their
-        own and raise ``UnsupportedFeatureError``.
-        """
-        _require_playable(favorite)
-        if favorite.uri.startswith(_CONTAINER_URI_PREFIXES):
-            await self.enqueue_uri(favorite.uri, metadata=favorite.metadata, play=True)
-            return
-        await self._av_transport(
-            "SetAVTransportURI",
-            CurrentURI=favorite.uri,
-            CurrentURIMetaData=favorite.metadata,
-        )
-        await self.play()
 
     async def join(self, coordinator: SpeakerInfo | str) -> None:
         coordinator_uid = self._source_uid(coordinator)
         await self._regroup(
             "SetAVTransportURI",
-            CurrentURI=f"x-rincon:{coordinator_uid}",
-            CurrentURIMetaData="",
+            {"CurrentURI": f"x-rincon:{coordinator_uid}", "CurrentURIMetaData": ""},
         )
 
     async def unjoin(self) -> None:
@@ -521,7 +524,7 @@ class SpeakerClient:
         callback_port: int = 0,
     ) -> AsyncGenerator[SonosEvent]:
         self._ensure_open()
-        subscription = _EventSubscription(
+        subscription = EventSubscription(
             self._ip,
             port=self._port,
             services=services,
@@ -542,11 +545,11 @@ class SpeakerClient:
             self._event_subscriptions.discard(subscription)
 
     async def get_zone_group_state(self) -> str:
-        result = await self._soap(_UPnPService.ZONE_GROUP_TOPOLOGY, "GetZoneGroupState")
+        result = await self._soap(UPnPService.ZONE_GROUP_TOPOLOGY, "GetZoneGroupState")
         return result.get("ZoneGroupState", "")
 
     async def get_room_name(self) -> str:
-        result = await self._soap(_UPnPService.DEVICE_PROPERTIES, "GetZoneAttributes")
+        result = await self._soap(UPnPService.DEVICE_PROPERTIES, "GetZoneAttributes")
         return result.get("CurrentZoneName", "")
 
     async def _get_or_fetch_player_id(self) -> str:
@@ -562,16 +565,35 @@ class SpeakerClient:
             raise NetworkError(
                 f"cannot read Sonos device identity from {self._ip}: {exc}"
             ) from exc
-        try:
-            root = ElementTree.fromstring(response.content)
-        except ElementTree.ParseError as exc:
-            raise LocalAPIError("player returned invalid device metadata") from exc
-        for element in root.iter():
-            if _local_name(element.tag) == "UDN" and element.text:
-                self._uid = element.text.strip().removeprefix("uuid:")
-                if self._uid:
-                    return self._uid
-        raise LocalAPIError("player device metadata contains no UDN")
+        self._uid = parse_device_uid(response.content)
+        return self._uid
+
+    async def _locate_coordinator(self) -> tuple[str, int]:
+        self._group_changed()
+        transport = await self._transport_client()
+        return transport.ip, transport.port
+
+    async def _av_transport(
+        self, action: str, args: Mapping[str, object] = _NO_ARGS
+    ) -> dict[str, str]:
+        transport = await self._transport_client()
+        return await transport._soap(
+            UPnPService.AV_TRANSPORT, action, {"InstanceID": "0", **args}
+        )
+
+    async def _group_rendering(
+        self, action: str, args: Mapping[str, object] = _NO_ARGS
+    ) -> dict[str, str]:
+        transport = await self._transport_client()
+        return await transport._soap(
+            UPnPService.GROUP_RENDERING_CONTROL, action, {"InstanceID": "0", **args}
+        )
+
+    async def _content_directory(
+        self, action: str, args: Mapping[str, object]
+    ) -> dict[str, str]:
+        transport = await self._transport_client()
+        return await transport._soap(UPnPService.CONTENT_DIRECTORY, action, args)
 
     async def _transport_client(self) -> SpeakerClient:
         self._ensure_open()
@@ -579,81 +601,62 @@ class SpeakerClient:
             return self
         return await self._resolve_transport()
 
-    async def _locate_coordinator(self) -> tuple[str, int]:
-        self._group_changed()
-        transport = await self._transport_client()
-        return transport.ip, transport.port
+    async def _regroup(
+        self, action: str, args: Mapping[str, object] = _NO_ARGS
+    ) -> None:
+        try:
+            await self._soap(
+                UPnPService.AV_TRANSPORT, action, {"InstanceID": "0", **args}
+            )
+        finally:
+            self._group_changed()
 
     def _group_changed(self) -> None:
         if self._on_group_change is not None:
             self._on_group_change()
 
-    async def _regroup(self, action: str, **args: object) -> None:
-        try:
-            await self._soap(_UPnPService.AV_TRANSPORT, action, InstanceID="0", **args)
-        finally:
-            # A failed or cancelled request may still have reached the player.
-            self._group_changed()
-
-    async def _av_transport(self, action: str, **args: object) -> dict[str, str]:
-        transport = await self._transport_client()
-        return await transport._soap(
-            _UPnPService.AV_TRANSPORT, action, InstanceID="0", **args
-        )
-
-    async def _player_volume(self, command: str, options: dict[str, object]) -> None:
-        player_id = await self._get_or_fetch_player_id()
-        await self._websocket.send_command(
-            {
-                "namespace": _ControlNamespace.PLAYER_VOLUME,
-                "command": command,
-                "playerId": player_id,
-            },
-            options,
-        )
-
-    async def _rendering(self, action: str, **args: object) -> dict[str, str]:
+    async def _rendering(
+        self, action: str, args: Mapping[str, object]
+    ) -> dict[str, str]:
         return await self._soap(
-            _UPnPService.RENDERING_CONTROL, action, InstanceID="0", **args
+            UPnPService.RENDERING_CONTROL, action, {"InstanceID": "0", **args}
         )
-
-    async def _group_rendering(self, action: str, **args: object) -> dict[str, str]:
-        transport = await self._transport_client()
-        return await transport._soap(
-            _UPnPService.GROUP_RENDERING_CONTROL, action, InstanceID="0", **args
-        )
-
-    async def _content_directory(self, action: str, **args: object) -> dict[str, str]:
-        transport = await self._transport_client()
-        return await transport._soap(_UPnPService.CONTENT_DIRECTORY, action, **args)
 
     async def _soap(
-        self, service: _UPnPService, action: str, **args: object
+        self,
+        service: UPnPService,
+        action: str,
+        args: Mapping[str, object] = _NO_ARGS,
     ) -> dict[str, str]:
         self._ensure_open()
         return await soap_call(
             self._http,
             f"{self.base_url}{service.control_path}",
             service.urn,
-            action,
-            args,
+            action=action,
+            args=args,
         )
 
     def _source_uid(self, source: SpeakerInfo | str | None) -> str:
-        if isinstance(source, SpeakerInfo):
-            return source.uid
-        if isinstance(source, str):
-            return source.removeprefix("uuid:")
+        match source:
+            case SpeakerInfo():
+                return source.uid
+            case str():
+                return source.removeprefix("uuid:")
         if self._uid:
             return self._uid
-        raise ValueError("line-in playback requires a source SpeakerInfo or RINCON uid")
+        raise InvalidArgumentError(
+            "line-in playback requires a source SpeakerInfo or RINCON uid"
+        )
 
     def _ensure_open(self) -> None:
         if self._closed:
-            raise RuntimeError("speaker client is closed")
+            raise LifecycleError("speaker client is closed")
 
 
-SonosClient = SpeakerClient
+def update_identity(client: SpeakerClient, speaker: SpeakerInfo) -> None:
+    client._uid = speaker.uid
+    client._room_name = speaker.room_name
 
 
 def _require_playable(favorite: Favorite) -> None:

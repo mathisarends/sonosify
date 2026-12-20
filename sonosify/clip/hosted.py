@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 
-from .media import _HostedAudio
+from .media import HostedAudio
 from .models import AudioClip
 from .server import AudioClipServer
 from .websocket import AudioClipWebSocket
@@ -12,7 +12,7 @@ class HostedAudioClip:
         self,
         clip: AudioClip,
         *,
-        hosted: _HostedAudio,
+        hosted: HostedAudio,
         server: AudioClipServer,
         token: str,
         websocket: AudioClipWebSocket,

@@ -2,7 +2,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .parsing import _int_or_none
+from .parsing import int_or_none
 
 
 class TransportState(StrEnum):
@@ -41,9 +41,6 @@ class SpeakerInfo(BaseModel):
     is_coordinator: bool = False
     invisible: bool = False
     port: int = 1400
-
-
-Speaker = SpeakerInfo
 
 
 class Group(BaseModel):
@@ -122,4 +119,4 @@ class PositionInfo(BaseModel):
     @field_validator("track", mode="before")
     @classmethod
     def _coerce_track(cls, value: object) -> object:
-        return _int_or_none(value) if isinstance(value, str) else value
+        return int_or_none(value) if isinstance(value, str) else value

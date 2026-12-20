@@ -1,26 +1,34 @@
-from typing import ClassVar, Literal, NamedTuple
+from typing import Annotated, ClassVar, Literal, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 
-from ..didl import parse_track_metadata
-from ..models import Track
+from sonosify.didl import parse_track_metadata
+from sonosify.models import PlayMode, Track, TransportState
+
 from .fields import (
-    _CSV,
-    _Flag,
-    _Number,
-    _number,
-    _PlayMode,
-    _State,
-    _upnp_alias,
+    flag_or_none,
+    known_member_or_none,
+    number_or_none,
+    split_csv,
+    upnp_alias,
 )
 from .services import EventService
 
 type RawEventValues = dict[str, str]
+type _Number = Annotated[int | None, BeforeValidator(number_or_none)]
+type _Flag = Annotated[bool | None, BeforeValidator(flag_or_none)]
+type _CSV = Annotated[tuple[str, ...], BeforeValidator(split_csv)]
+type _State = Annotated[TransportState | None, known_member_or_none(TransportState)]
+type _PlayMode = Annotated[PlayMode | None, known_member_or_none(PlayMode)]
 
 
 class _TrackSource(NamedTuple):
-    """Which LastChange variables a `Track`-typed field is assembled from."""
-
     field: str
     metadata: str
     uri: str
@@ -43,7 +51,7 @@ class SonosEvent(BaseModel):
         frozen=True,
         populate_by_name=True,
         extra="ignore",
-        alias_generator=_upnp_alias,
+        alias_generator=upnp_alias,
     )
 
     event_path: ClassVar[str] = ""
@@ -385,5 +393,5 @@ def _track(values: RawEventValues, source: _TrackSource) -> Track | None:
 
 
 def _position(value: str | None) -> int | None:
-    number = _number(value)
+    number = number_or_none(value)
     return number if isinstance(number, int) else None

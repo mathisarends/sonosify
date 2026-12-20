@@ -1,5 +1,7 @@
 from enum import StrEnum
 
+from sonosify.errors import InvalidArgumentError
+
 
 class EventService(StrEnum):
     ALARM_CLOCK = "alarm_clock"
@@ -29,14 +31,13 @@ _SERVICE_ALIASES = {
 }
 
 
-def normalize_service(service: str | EventService) -> EventService | None:
-    """Resolve ``AVTransport``, ``av-transport``, ``av_transport`` to one member."""
-    key = "".join(character for character in service if character.isalnum())
-    return _SERVICE_ALIASES.get(key.casefold())
-
-
 def require_service(service: str | EventService) -> EventService:
     normalized = normalize_service(service)
     if normalized is None:
-        raise ValueError(f"unsupported event service: {service!r}")
+        raise InvalidArgumentError(f"unsupported event service: {service!r}")
     return normalized
+
+
+def normalize_service(service: str | EventService) -> EventService | None:
+    key = "".join(character for character in service if character.isalnum())
+    return _SERVICE_ALIASES.get(key.casefold())

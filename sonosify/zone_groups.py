@@ -1,3 +1,4 @@
+import itertools
 from enum import StrEnum
 from typing import NamedTuple
 from urllib.parse import urlparse
@@ -6,10 +7,10 @@ from xml.etree import ElementTree
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .models import Group, SpeakerInfo
-from .parsing import _local_name
+from .parsing import local_name
 
 
-class _Household(NamedTuple):
+class Household(NamedTuple):
     speakers: tuple[SpeakerInfo, ...]
     groups: tuple[Group, ...]
 
@@ -35,7 +36,7 @@ class _ZoneGroupMemberAttributes(BaseModel):
     invisible: bool = Field(False, alias="Invisible")
 
 
-def _parse_household(state: str, known: dict[str, SpeakerInfo]) -> _Household | None:
+def parse_household(state: str, known: dict[str, SpeakerInfo]) -> Household | None:
     if not state:
         return None
     try:
@@ -43,12 +44,13 @@ def _parse_household(state: str, known: dict[str, SpeakerInfo]) -> _Household | 
         groups = tuple(
             _parse_group(element, known)
             for element in root.iter()
-            if _local_name(element.tag) == _ZoneTag.GROUP
+            if local_name(element.tag) == _ZoneTag.GROUP
         )
     except (ElementTree.ParseError, ValidationError, ValueError):
         return None
-    speakers = {speaker.uid: speaker for group in groups for speaker in group.members}
-    return _Household(tuple(speakers.values()), groups)
+    members = itertools.chain.from_iterable(group.members for group in groups)
+    speakers = {speaker.uid: speaker for speaker in members}
+    return Household(tuple(speakers.values()), groups)
 
 
 def _parse_group(
@@ -58,7 +60,7 @@ def _parse_group(
     members = tuple(
         _parse_member(element, group.coordinator_uid, known)
         for element in zone_group
-        if _local_name(element.tag) == _ZoneTag.MEMBER
+        if local_name(element.tag) == _ZoneTag.MEMBER
     )
     return Group(id=group.id, coordinator_uid=group.coordinator_uid, members=members)
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import ssl
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -43,6 +44,13 @@ class _Connection:
     async def close(self) -> None:
         self.close_calls += 1
         self.state = State.CLOSED
+
+
+@pytest.fixture
+async def transport() -> AsyncIterator[AudioClipWebSocket]:
+    transport = AudioClipWebSocket("192.168.1.10", timeout_seconds=1.0)
+    yield transport
+    await transport.close()
 
 
 async def test_websocket_transport_reuses_connection_and_accepts_player_tls(
@@ -204,7 +212,7 @@ async def test_websocket_transport_preserves_sonos_error(
         await transport.send_command({"command": "loadAudioClip"})
     await transport.close()
     assert excinfo.value.response["type"] == "globalError"
-    assert excinfo.value.error_details()["sonos_code"] == "ERROR_COMMAND_FAILED"
+    assert excinfo.value.error_details().sonos_code == "ERROR_COMMAND_FAILED"
 
 
 async def test_websocket_transport_routes_audio_clip_status_events(
@@ -279,7 +287,9 @@ async def test_websocket_transport_accepts_event_before_command_response(
 
 @pytest.mark.parametrize("cancel_during_send", [False, True])
 async def test_cancelled_command_discards_late_reply(
-    monkeypatch: pytest.MonkeyPatch, cancel_during_send: bool
+    monkeypatch: pytest.MonkeyPatch,
+    transport: AudioClipWebSocket,
+    cancel_during_send: bool,
 ) -> None:
     sent = asyncio.Event()
     first = _Connection()
@@ -297,27 +307,24 @@ async def test_cancelled_command_discards_late_reply(
 
     monkeypatch.setattr(first, "send", send)
     monkeypatch.setattr(websocket_module, "connect", connect)
-    transport = AudioClipWebSocket("192.168.1.10", timeout_seconds=1.0)
-    try:
-        command = asyncio.create_task(
-            transport.send_command({"command": "loadAudioClip"})
-        )
-        await asyncio.wait_for(sent.wait(), timeout=1.0)
-        command.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(command, timeout=1.0)
+    command = asyncio.create_task(transport.send_command({"command": "loadAudioClip"}))
+    await asyncio.wait_for(sent.wait(), timeout=1.0)
+    command.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(command, timeout=1.0)
 
-        assert first.close_calls == 1
-        first.emit('[{"success": true}, {"id": "clip-1"}]')
-        result = await transport.send_command({"command": "loadAudioClip"})
-        assert result == {"id": "clip-2"}
-    finally:
-        await transport.close()
+    assert first.close_calls == 1
+    first.emit('[{"success": true}, {"id": "clip-1"}]')
+    result = await transport.send_command({"command": "loadAudioClip"})
+    assert result == {"id": "clip-2"}
 
 
 @pytest.mark.parametrize("wait_before_close", [False, True])
 async def test_close_fails_clip_waiters_and_allows_a_fresh_connection(
-    monkeypatch: pytest.MonkeyPatch, wait_before_close: bool
+    monkeypatch: pytest.MonkeyPatch,
+    transport: AudioClipWebSocket,
+    spawn: Callable[..., asyncio.Task[AudioClip]],
+    wait_before_close: bool,
 ) -> None:
     first = _Connection('[{"success": true}, {}]')
     second = _Connection('[{"success": true}, {"id": "clip-2"}]')
@@ -328,39 +335,27 @@ async def test_close_fails_clip_waiters_and_allows_a_fresh_connection(
 
     monkeypatch.setattr(websocket_module, "connect", connect)
 
-    transport = AudioClipWebSocket("192.168.1.10", timeout_seconds=1.0)
-    waiter: asyncio.Task[AudioClip] | None = None
-    try:
-        await transport.subscribe_audio_clips("RINCON_1")
-        if wait_before_close:
-            waiter = asyncio.create_task(transport.wait_for_audio_clip("clip-1"))
-            await asyncio.sleep(0)
-        await transport.close()
-        with pytest.raises(NetworkError, match="connection closed"):
-            await asyncio.wait_for(
-                waiter
-                if waiter is not None
-                else transport.wait_for_audio_clip("clip-1"),
-                timeout=1.0,
-            )
+    await transport.subscribe_audio_clips("RINCON_1")
+    waiter: Awaitable[AudioClip] = transport.wait_for_audio_clip("clip-1")
+    if wait_before_close:
+        waiter = spawn(waiter)
+        await asyncio.sleep(0)
+    await transport.close()
+    with pytest.raises(NetworkError, match="connection closed"):
+        await asyncio.wait_for(waiter, timeout=1.0)
 
-        await transport.send_command({"command": "loadAudioClip"})
-        second.emit(
-            '[{"namespace": "audioClip:1", "type": "audioClipStatus"}, '
-            '{"audioClips": [{"id": "clip-2", "name": "test", '
-            '"appId": "test", "status": "DONE"}]}]'
-        )
-        result = await transport.wait_for_audio_clip("clip-2", timeout_seconds=1.0)
-        assert result.status == "DONE"
-    finally:
-        if waiter is not None:
-            waiter.cancel()
-            await asyncio.gather(waiter, return_exceptions=True)
-        await transport.close()
+    await transport.send_command({"command": "loadAudioClip"})
+    second.emit(
+        '[{"namespace": "audioClip:1", "type": "audioClipStatus"}, '
+        '{"audioClips": [{"id": "clip-2", "name": "test", '
+        '"appId": "test", "status": "DONE"}]}]'
+    )
+    result = await transport.wait_for_audio_clip("clip-2", timeout_seconds=1.0)
+    assert result.status == "DONE"
 
 
 async def test_prepared_subscription_is_restored_before_load(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, transport: AudioClipWebSocket
 ) -> None:
     ok = '[{"success": true}, {}]'
     first = _Connection(ok)
@@ -371,19 +366,16 @@ async def test_prepared_subscription_is_restored_before_load(
         return next(connections)
 
     monkeypatch.setattr(websocket_module, "connect", connect)
-    transport = AudioClipWebSocket("192.0.2.1", timeout_seconds=1)
-    try:
-        await transport.subscribe_audio_clips("RINCON_1")
-        first.state = State.CLOSED
-        result = await transport.send_command({"command": "loadAudioClip"})
-        assert result == {"id": "clip-2"}
-        assert [json.loads(message)[0] for message in second.sent] == [
-            {
-                "namespace": "audioClip:1",
-                "command": "subscribe",
-                "playerId": "RINCON_1",
-            },
-            {"command": "loadAudioClip"},
-        ]
-    finally:
-        await transport.close()
+    await transport.subscribe_audio_clips("RINCON_1")
+    first.state = State.CLOSED
+    result = await transport.send_command({"command": "loadAudioClip"})
+
+    assert result == {"id": "clip-2"}
+    assert [json.loads(message)[0] for message in second.sent] == [
+        {
+            "namespace": "audioClip:1",
+            "command": "subscribe",
+            "playerId": "RINCON_1",
+        },
+        {"command": "loadAudioClip"},
+    ]

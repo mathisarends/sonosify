@@ -1,26 +1,23 @@
 import asyncio
-import json
-from typing import Any
-from unittest.mock import AsyncMock, Mock
+from collections.abc import Callable
+from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
-from websockets.asyncio.client import ClientConnection
-from websockets.protocol import State
 
 import sonosify.client as client_module
 import sonosify.clip.player as player_module
-import sonosify.clip.websocket as websocket_module
 from sonosify import (
-    AudioClip,
     AudioClipOptions,
     ClipLEDBehavior,
     ClipPriority,
-    ClipStatus,
     ClipType,
     Favorite,
+    InvalidArgumentError,
+    LifecycleError,
     LocalAPIError,
     NetworkError,
+    PlaybackState,
     PlayMode,
     PositionInfo,
     RepeatMode,
@@ -30,7 +27,6 @@ from sonosify import (
     TransportState,
     UnsupportedFeatureError,
 )
-from sonosify.clip.websocket import AudioClipWebSocket
 
 _CLIP_OPTIONS = AudioClipOptions(app_id="com.example.agent")
 
@@ -72,22 +68,6 @@ def test_from_speaker_copies_connection_details() -> None:
     assert client.base_url == "http://192.168.1.10:1401"
 
 
-@pytest.fixture
-def owned_http_clients(
-    monkeypatch: pytest.MonkeyPatch,
-) -> list[httpx2.AsyncClient]:
-    created: list[httpx2.AsyncClient] = []
-    create = httpx2.AsyncClient
-
-    def record(**kwargs: Any) -> httpx2.AsyncClient:
-        http = create(**kwargs)
-        created.append(http)
-        return http
-
-    monkeypatch.setattr(client_module.httpx2, "AsyncClient", record)
-    return created
-
-
 async def test_context_manager_closes_owned_http_client(
     owned_http_clients: list[httpx2.AsyncClient],
 ) -> None:
@@ -109,7 +89,7 @@ async def test_close_closes_local_control_connection(
         nonlocal close_calls
         close_calls += 1
 
-    monkeypatch.setattr(AudioClipWebSocket, "close", close)
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "close", close)
 
     client = SpeakerClient("192.168.1.10")
     await client.close()
@@ -134,7 +114,7 @@ async def test_play_audio_clip_sends_local_control_api_command(
             "clipType": "VOICE_ASSISTANT",
         }
 
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", send_command)
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "send_command", send_command)
     client = SpeakerClient("192.168.1.10", uid="RINCON_1", timeout_seconds=4.0)
 
     clip = await client.play_audio_clip(
@@ -182,7 +162,7 @@ async def test_play_audio_clip_validates_arguments(
 ) -> None:
     client = SpeakerClient("192.168.1.10", uid="RINCON_1")
 
-    with pytest.raises(ValueError, match=match):
+    with pytest.raises(InvalidArgumentError, match=match):
         await client.play_audio_clip(**kwargs, options=_CLIP_OPTIONS)
 
 
@@ -192,7 +172,7 @@ async def test_play_audio_clip_omits_unset_options(
     send_command = AsyncMock(
         return_value={"id": "clip-1", "name": "Agent", "appId": "com.example.agent"}
     )
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", send_command)
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "send_command", send_command)
     client = SpeakerClient("192.168.1.10", uid="RINCON_1")
 
     await client.play_audio_clip(
@@ -222,91 +202,12 @@ async def test_play_audio_clip_includes_http_authorization_option(
         calls.append((*args, kwargs))
         return {"id": "clip-1", "name": "Agent", "appId": "com.example.agent"}
 
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", send_command)
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "send_command", send_command)
     client = SpeakerClient("192.168.1.10", uid="RINCON_1")
 
     await client.play_audio_clip(options=_CLIP_OPTIONS, http_authorization="Bearer x")
 
     assert calls[0][1]["httpAuthorization"] == "Bearer x"
-
-
-async def test_play_audio_clip_data_hosts_audio_and_waits_for_done(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class FakeServer:
-        port = 4321
-
-        def __init__(self) -> None:
-            self.added: list[tuple[bytes, str]] = []
-            self.removed: list[str] = []
-
-        def add(self, clip: Any) -> str:
-            self.added.append((clip.audio, clip.content_type))
-            clip.mark_fetched()
-            return "token.wav"
-
-        def remove(self, token: str) -> None:
-            self.removed.append(token)
-
-        def close(self) -> None:
-            pass
-
-    subscriptions: list[str] = []
-    commands: list[tuple[object, object]] = []
-
-    async def subscribe(self: object, player_id: str) -> None:
-        subscriptions.append(player_id)
-
-    async def send_command(
-        self: object, command: object, options: object
-    ) -> dict[str, object]:
-        commands.append((command, options))
-        return {
-            "id": "clip-1",
-            "name": "Agent",
-            "appId": "com.example.agent",
-        }
-
-    async def wait_for_audio_clip(
-        self: object, clip_id: str, *, timeout_seconds: float | None = None
-    ) -> AudioClip:
-        return AudioClip(
-            id=clip_id,
-            name="Agent",
-            app_id="com.example.agent",
-            status=ClipStatus.DONE,
-        )
-
-    server = FakeServer()
-    monkeypatch.setattr(player_module, "AudioClipServer", lambda: server)
-    monkeypatch.setattr(player_module, "_local_ip_for", lambda ip: "192.168.1.20")
-    monkeypatch.setattr(
-        AudioClipWebSocket,
-        "subscribe_audio_clips",
-        subscribe,
-    )
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", send_command)
-    monkeypatch.setattr(
-        AudioClipWebSocket,
-        "wait_for_audio_clip",
-        wait_for_audio_clip,
-    )
-
-    client = SpeakerClient("192.168.1.10", uid="RINCON_1")
-    handle = await client.play_audio_clip_data(
-        b"wav-data",
-        options=_CLIP_OPTIONS,
-    )
-    await handle.wait_until_fetched(timeout_seconds=1.0)
-    finished = await handle.wait_until_finished(timeout_seconds=1.0)
-    fetched, status = handle.fetched, finished.status
-
-    assert fetched is True
-    assert status is ClipStatus.DONE
-    assert subscriptions == ["RINCON_1"]
-    assert server.added == [(b"wav-data", "audio/wav")]
-    assert server.removed == ["token.wav"]
-    assert commands[0][1]["streamUrl"] == ("http://192.168.1.20:4321/token.wav")
 
 
 @pytest.mark.parametrize(
@@ -348,11 +249,12 @@ async def test_stream_audio_clip_defers_load_until_prebuffer(
             "appId": "com.example.agent",
         }
 
-    monkeypatch.setattr(AudioClipWebSocket, "subscribe_audio_clips", subscribe)
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", send_command)
+    monkeypatch.setattr(
+        player_module.AudioClipWebSocket, "subscribe_audio_clips", subscribe
+    )
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "send_command", send_command)
 
-    client = SpeakerClient("192.168.1.10", uid="RINCON_1")
-    try:
+    async with SpeakerClient("192.168.1.10", uid="RINCON_1") as client:
         stream = await client.stream_audio_clip(
             options=_CLIP_OPTIONS,
             local_host="127.0.0.1",
@@ -363,8 +265,6 @@ async def test_stream_audio_clip_defers_load_until_prebuffer(
         await stream.write(b"def")
         stream.close()
         clip_id, fetched = stream.id, stream.fetched
-    finally:
-        await client.close()
 
     assert clip_id == "clip-1"
     assert fetched is False
@@ -396,7 +296,7 @@ async def test_stream_audio_clip_validates_local_media(
 async def test_cancel_audio_clip_rejects_empty_clip_id() -> None:
     client = SpeakerClient("192.168.1.10", uid="RINCON_1")
 
-    with pytest.raises(ValueError, match="clip_id must not be empty"):
+    with pytest.raises(InvalidArgumentError, match="clip_id must not be empty"):
         await client.cancel_audio_clip("")
 
 
@@ -450,7 +350,7 @@ async def test_cancel_audio_clip_sends_clip_id(monkeypatch: pytest.MonkeyPatch) 
         calls.append((*args, kwargs))
         return {}
 
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", send_command)
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "send_command", send_command)
     client = SpeakerClient("192.168.1.10", uid="RINCON_1")
 
     await client.cancel_audio_clip("clip-1")
@@ -489,7 +389,7 @@ async def test_local_audio_clip_resolves_player_id_from_configured_ip(
             "appId": "com.example.agent",
         }
 
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", send_command)
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "send_command", send_command)
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
         client = SpeakerClient("192.168.1.10", http_client=http)
@@ -523,7 +423,7 @@ async def test_player_id_is_fetched_once_and_cached(
     ) -> dict[str, object]:
         return {}
 
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", send_command)
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "send_command", send_command)
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
         client = SpeakerClient("192.168.1.10", http_client=http)
@@ -727,15 +627,19 @@ async def test_enqueue_uri_returns_none_when_position_missing(
     assert position is None
 
 
-@pytest.mark.parametrize("uid", ["RINCON_1", ""])
+@pytest.mark.parametrize(
+    ("uid", "identity_paths"),
+    [("RINCON_1", []), ("", ["/xml/device_description.xml"])],
+    ids=["known-player", "unknown-player"],
+)
 async def test_enqueue_uri_with_play_selects_queue_before_seeking(
-    recorder: _RecordingSoap, uid: str
+    recorder: _RecordingSoap, uid: str, identity_paths: list[str]
 ) -> None:
     recorder._responses["AddURIToQueue"] = {"FirstTrackNumberEnqueued": "5"}
-    identity_requests: list[httpx2.Request] = []
+    requested_paths: list[str] = []
 
     def device_metadata(request: httpx2.Request) -> httpx2.Response:
-        identity_requests.append(request)
+        requested_paths.append(request.url.path)
         return httpx2.Response(200, text="<root><UDN>uuid:RINCON_1</UDN></root>")
 
     async with (
@@ -756,9 +660,7 @@ async def test_enqueue_uri_with_play_selects_queue_before_seeking(
         "CurrentURIMetaData": "",
     }
     assert recorder.calls[2][3]["Target"] == "5"
-    assert len(identity_requests) == (0 if uid else 1)
-    if identity_requests:
-        assert identity_requests[0].url.path == "/xml/device_description.xml"
+    assert requested_paths == identity_paths
 
 
 async def test_enqueue_with_play_does_not_switch_source_without_a_position(
@@ -792,14 +694,14 @@ async def test_line_in_uses_own_uid_when_no_source_given(
 async def test_line_in_raises_without_source_or_uid(recorder: _RecordingSoap) -> None:
     client = SpeakerClient("192.168.1.10")
 
-    with pytest.raises(ValueError, match="line-in playback requires"):
+    with pytest.raises(InvalidArgumentError, match="line-in playback requires"):
         await client.line_in()
 
 
 async def test_tv_requires_speaker_uid() -> None:
     client = SpeakerClient("192.168.1.10")
 
-    with pytest.raises(ValueError, match="tv playback requires"):
+    with pytest.raises(InvalidArgumentError, match="tv playback requires"):
         await client.tv()
 
 
@@ -1084,7 +986,7 @@ async def test_duck_sends_player_volume_command(
         calls.append((*args, kwargs))
         return {}
 
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", send_command)
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "send_command", send_command)
     client = SpeakerClient("192.168.1.10", uid="RINCON_1")
 
     await client.duck(5000)
@@ -1106,7 +1008,7 @@ async def test_duck_omits_duration_by_default(monkeypatch: pytest.MonkeyPatch) -
         calls.append((*args, kwargs))
         return {}
 
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", send_command)
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "send_command", send_command)
     client = SpeakerClient("192.168.1.10", uid="RINCON_1")
 
     await client.duck()
@@ -1118,7 +1020,7 @@ async def test_duck_omits_duration_by_default(monkeypatch: pytest.MonkeyPatch) -
 async def test_duck_rejects_out_of_range_duration(duration: int) -> None:
     client = SpeakerClient("192.168.1.10", uid="RINCON_1")
 
-    with pytest.raises(ValueError):
+    with pytest.raises(InvalidArgumentError):
         await client.duck(duration)
 
 
@@ -1133,7 +1035,7 @@ async def test_unduck_sends_player_volume_command(
         calls.append((*args, kwargs))
         return {}
 
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", send_command)
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "send_command", send_command)
     client = SpeakerClient("192.168.1.10", uid="RINCON_1")
 
     await client.unduck()
@@ -1169,9 +1071,8 @@ async def test_now_playing_fetches_transport_and_position_concurrently(
     assert playback.track.uri == "x-sonos:1"
 
 
-@pytest.mark.parametrize("cancel_call", [False, True])
-async def test_now_playing_cleans_up_requests_on_failure_or_cancellation(
-    monkeypatch: pytest.MonkeyPatch, cancel_call: bool
+async def test_now_playing_cancels_the_position_request_if_transport_fails(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     position_started = asyncio.Event()
     position_stopped = asyncio.Event()
@@ -1180,9 +1081,7 @@ async def test_now_playing_cleans_up_requests_on_failure_or_cancellation(
     async def player(http, endpoint, service, action, args):
         if action == "GetTransportInfo":
             await position_started.wait()
-            if not cancel_call:
-                raise failure
-            await asyncio.Event().wait()
+            raise failure
         position_started.set()
         try:
             await asyncio.Event().wait()
@@ -1191,21 +1090,40 @@ async def test_now_playing_cleans_up_requests_on_failure_or_cancellation(
 
     monkeypatch.setattr(client_module, "soap_call", player)
     async with SpeakerClient("192.168.1.10") as client:
-        pending = asyncio.create_task(client.now_playing())
+        with pytest.raises(NetworkError) as error:
+            await asyncio.wait_for(client.now_playing(), timeout=1.0)
+
+    assert error.value is failure
+    assert position_stopped.is_set()
+
+
+async def test_cancelling_now_playing_cancels_its_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    spawn: Callable[..., asyncio.Task[PlaybackState]],
+) -> None:
+    started = {
+        name: asyncio.Event() for name in ("GetTransportInfo", "GetPositionInfo")
+    }
+    stopped: set[str] = set()
+
+    async def player(http, endpoint, service, action, args):
+        started[action].set()
         try:
-            await asyncio.wait_for(position_started.wait(), timeout=1.0)
-            if cancel_call:
-                pending.cancel()
-            with pytest.raises(
-                asyncio.CancelledError if cancel_call else NetworkError
-            ) as error:
-                await asyncio.wait_for(pending, timeout=1.0)
-            if not cancel_call:
-                assert error.value is failure
-            assert position_stopped.is_set()
+            await asyncio.Event().wait()
         finally:
-            pending.cancel()
-            await asyncio.gather(pending, return_exceptions=True)
+            stopped.add(action)
+
+    monkeypatch.setattr(client_module, "soap_call", player)
+    async with SpeakerClient("192.168.1.10") as client:
+        pending = spawn(client.now_playing())
+        async with asyncio.timeout(1.0):
+            await started["GetTransportInfo"].wait()
+            await started["GetPositionInfo"].wait()
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(pending, timeout=1.0)
+
+    assert stopped == {"GetTransportInfo", "GetPositionInfo"}
 
 
 @pytest.mark.parametrize(
@@ -1232,7 +1150,7 @@ async def test_closed_client_rejects_further_use(operation: str) -> None:
     await client.close()
     await client.close()
     assert client.is_closed
-    with pytest.raises(RuntimeError, match="client is closed"):
+    with pytest.raises(LifecycleError, match="client is closed"):
         match operation:
             case "soap":
                 await client.pause()
@@ -1245,94 +1163,49 @@ async def test_closed_client_rejects_further_use(operation: str) -> None:
                     pass
 
 
-async def test_close_releases_http_and_clip_server_if_websocket_close_fails(
-    monkeypatch: pytest.MonkeyPatch, owned_http_clients: list[httpx2.AsyncClient]
-) -> None:
-    closed: list[str] = []
-
-    class Server:
-        def close(self) -> None:
-            closed.append("server")
-
-    async def close(self: object) -> None:
-        raise RuntimeError("websocket close failed")
-
-    monkeypatch.setattr(AudioClipWebSocket, "close", close)
-    monkeypatch.setattr(
-        AudioClipWebSocket, "subscribe_audio_clips", AsyncMock(return_value=None)
-    )
-    monkeypatch.setattr(player_module, "AudioClipServer", Server)
-
-    client = SpeakerClient("192.168.1.10", uid="RINCON_1")
-    await client.prepare_audio()
-    with pytest.raises(RuntimeError, match="websocket close failed"):
-        await client.close()
-
-    assert closed == ["server"]
-    assert client.is_closed
-    assert all(http.is_closed for http in owned_http_clients)
-    await client.close()
-
-
-@pytest.mark.parametrize("kind", ["uri", "favorite", "radio"])
+@pytest.mark.parametrize(
+    ("value", "metadata"),
+    [
+        ("http://example.test/jazz", ""),
+        (
+            Favorite(title="Jazz", uri="http://example.test/jazz", metadata="<meta/>"),
+            "<meta/>",
+        ),
+    ],
+    ids=["uri", "favorite"],
+)
 async def test_open_next_enqueues_without_replacing_current_playback(
-    recorder: _RecordingSoap, kind: str
+    recorder: _RecordingSoap, value: str | Favorite, metadata: str
 ) -> None:
     recorder._responses["AddURIToQueue"] = {"FirstTrackNumberEnqueued": "7"}
-    value = (
-        Favorite(title="Jazz", uri="http://example.test/jazz", metadata="<meta/>")
-        if kind == "favorite"
-        else "http://example.test/jazz"
-    )
     client = SpeakerClient("192.168.1.10")
-    position = await client.open(value, next_=True, radio=kind == "radio", title="Jazz")
+
+    position = await client.open(value, next_=True, title="Jazz")
+
     assert position == 7
     assert [call[2] for call in recorder.calls] == ["AddURIToQueue"]
     args = recorder.calls[0][3]
     assert args["EnqueueAsNext"] == "1"
-    if kind == "favorite":
-        assert args["EnqueuedURIMetaData"] == "<meta/>"
-    elif kind == "radio":
-        assert args["EnqueuedURI"] == "x-rincon-mp3radio://example.test/jazz"
-        assert "Jazz" in str(args["EnqueuedURIMetaData"])
-    else:
-        assert args["EnqueuedURI"] == value
-        assert args["EnqueuedURIMetaData"] == ""
+    assert args["EnqueuedURI"] == "http://example.test/jazz"
+    assert args["EnqueuedURIMetaData"] == metadata
 
 
-async def test_prepare_audio_reuses_identity_subscription_and_server(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_open_next_enqueues_a_radio_stream_with_its_title(
+    recorder: _RecordingSoap,
 ) -> None:
-    class Server:
-        closed = False
+    recorder._responses["AddURIToQueue"] = {"FirstTrackNumberEnqueued": "7"}
+    client = SpeakerClient("192.168.1.10")
 
-        def close(self) -> None:
-            self.closed = True
-
-    server = Server()
-    factory = Mock(return_value=server)
-    incoming = asyncio.Queue()
-    connection = Mock(spec=ClientConnection)
-    connection.state = State.OPEN
-    connection.send.side_effect = lambda payload: incoming.put_nowait(
-        '[{"success": true}, {}]'
+    position = await client.open(
+        "http://example.test/jazz", next_=True, radio=True, title="Jazz"
     )
-    connection.recv.side_effect = incoming.get
-    connect = AsyncMock(return_value=connection)
-    monkeypatch.setattr(player_module, "AudioClipServer", factory)
-    monkeypatch.setattr(websocket_module, "connect", connect)
 
-    async with SpeakerClient("192.168.1.10", uid="known") as client:
-        await asyncio.gather(client.prepare_audio(), client.prepare_audio())
-        closed_early = server.closed
-
-    connect.assert_awaited_once()
-    connection.send.assert_awaited_once()
-    header, _ = json.loads(connection.send.await_args.args[0])
-    assert header["command"] == "subscribe" and header["playerId"] == "known"
-    factory.assert_called_once()
-    assert not closed_early
-    assert server.closed
+    assert position == 7
+    assert [call[2] for call in recorder.calls] == ["AddURIToQueue"]
+    args = recorder.calls[0][3]
+    assert args["EnqueueAsNext"] == "1"
+    assert args["EnqueuedURI"] == "x-rincon-mp3radio://example.test/jazz"
+    assert "Jazz" in str(args["EnqueuedURIMetaData"])
 
 
 async def test_play_mode_is_typed_in_both_directions(recorder: _RecordingSoap) -> None:
@@ -1397,7 +1270,9 @@ async def test_play_audio_clip_rejects_a_malformed_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        AudioClipWebSocket, "send_command", AsyncMock(return_value={"id": "clip-1"})
+        player_module.AudioClipWebSocket,
+        "send_command",
+        AsyncMock(return_value={"id": "clip-1"}),
     )
     client = SpeakerClient("192.168.1.10", uid="RINCON_1")
 
