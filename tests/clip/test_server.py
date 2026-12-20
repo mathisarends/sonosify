@@ -7,8 +7,8 @@ import pytest
 
 from sonosify import ClipContentType
 from sonosify.clip.media import (
-    _HostedAudio,  # smelt: ignore[TST002] -- the server only accepts this internal type
-    _StreamedAudio,  # smelt: ignore[TST002] -- the server only accepts this internal type
+    HostedAudio,
+    StreamedAudio,
 )
 from sonosify.clip.server import AudioClipServer
 
@@ -27,7 +27,7 @@ def _url(server: AudioClipServer, token: str) -> str:
 async def test_clip_server_serves_audio_and_marks_it_fetched(
     server: AudioClipServer,
 ) -> None:
-    hosted = _HostedAudio(b"wav-data", ClipContentType.WAV)
+    hosted = HostedAudio(b"wav-data", ClipContentType.WAV)
     token = server.add(hosted)
 
     async with httpx2.AsyncClient() as client:
@@ -48,7 +48,7 @@ async def test_clip_server_serves_audio_and_marks_it_fetched(
 async def test_clip_server_returns_not_found_after_removal(
     server: AudioClipServer,
 ) -> None:
-    token = server.add(_HostedAudio(b"audio", ClipContentType.MPEG))
+    token = server.add(HostedAudio(b"audio", ClipContentType.MPEG))
     server.remove(token)
 
     async with httpx2.AsyncClient() as client:
@@ -66,12 +66,12 @@ async def test_clip_server_returns_not_found_after_removal(
 async def test_clip_server_names_tokens_after_the_media_type(
     server: AudioClipServer, content_type: ClipContentType, suffix: str
 ) -> None:
-    assert server.add(_HostedAudio(b"audio", content_type)).endswith(suffix)
-    assert server.add(_StreamedAudio(content_type)).endswith(suffix)
+    assert server.add(HostedAudio(b"audio", content_type)).endswith(suffix)
+    assert server.add(StreamedAudio(content_type)).endswith(suffix)
 
 
 async def test_head_request_does_not_claim_a_stream(server: AudioClipServer) -> None:
-    streamed = _StreamedAudio(ClipContentType.WAV)
+    streamed = StreamedAudio(ClipContentType.WAV)
     token = server.add(streamed)
 
     async with httpx2.AsyncClient() as client:
@@ -85,7 +85,7 @@ async def test_head_request_does_not_claim_a_stream(server: AudioClipServer) -> 
 async def test_clip_server_streams_before_body_is_complete(
     server: AudioClipServer,
 ) -> None:
-    streamed = _StreamedAudio(ClipContentType.WAV)
+    streamed = StreamedAudio(ClipContentType.WAV)
     token = server.add(streamed)
 
     async def read() -> tuple[bytes, str]:
@@ -116,7 +116,7 @@ async def test_clip_server_streams_before_body_is_complete(
 async def test_clip_server_rejects_a_second_stream_request(
     server: AudioClipServer,
 ) -> None:
-    streamed = _StreamedAudio(ClipContentType.WAV)
+    streamed = StreamedAudio(ClipContentType.WAV)
     token = server.add(streamed)
 
     async with httpx2.AsyncClient() as first, httpx2.AsyncClient() as second:
@@ -131,7 +131,7 @@ async def test_clip_server_rejects_a_second_stream_request(
 
 async def test_clip_server_close_unblocks_a_live_stream() -> None:
     server = AudioClipServer(host="127.0.0.1")
-    streamed = _StreamedAudio(ClipContentType.WAV)
+    streamed = StreamedAudio(ClipContentType.WAV)
     token = server.add(streamed)
 
     async with httpx2.AsyncClient() as client:
@@ -153,12 +153,12 @@ async def test_audio_stream_socket_disables_nagle(
 
     def record(listener: socket.socket) -> tuple[socket.socket, object]:
         connection, address = accept(listener)
-        # The duplicate shares its options but outlives the server's own handle.
-        accepted.append(connection.dup())
+        duplicate_outliving_the_server = connection.dup()
+        accepted.append(duplicate_outliving_the_server)
         return connection, address
 
     monkeypatch.setattr(socket.socket, "accept", record)
-    streamed = _StreamedAudio(ClipContentType.WAV)
+    streamed = StreamedAudio(ClipContentType.WAV)
     token = server.add(streamed)
     await streamed.put(b"pcm")
     await streamed.finish()

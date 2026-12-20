@@ -11,6 +11,10 @@ from sonosify import (
 )
 
 
+def _details(error: SonosifyError) -> dict[str, object]:
+    return error.error_details().model_dump(mode="json", exclude_none=True)
+
+
 def test_ambiguous_speaker_error_exposes_query_and_matches() -> None:
     error = AmbiguousSpeakerError("office", ["Office", "Office 2"])
 
@@ -32,15 +36,13 @@ def test_upnp_error_formats_message_with_and_without_description() -> None:
 
 
 def test_sonosify_error_details_default_code() -> None:
-    assert SonosifyError("boom").error_details() == {"code": "sonosify_error"}
+    assert _details(SonosifyError("boom")) == {"code": "sonosify_error"}
 
 
 def test_unsupported_feature_and_discovery_and_network_error_details() -> None:
-    assert UnsupportedFeatureError("nope").error_details() == {
-        "code": "unsupported_feature"
-    }
-    assert DiscoveryError("nope").error_details() == {"code": "discovery_error"}
-    assert NetworkError("nope").error_details() == {"code": "network_error"}
+    assert _details(UnsupportedFeatureError("nope")) == {"code": "unsupported_feature"}
+    assert _details(DiscoveryError("nope")) == {"code": "discovery_error"}
+    assert _details(NetworkError("nope")) == {"code": "network_error"}
 
 
 def test_local_api_error_from_response_merges_header_and_body() -> None:
@@ -53,7 +55,7 @@ def test_local_api_error_from_response_merges_header_and_body() -> None:
         "success": False,
         "errorCode": "ERROR_COMMAND_FAILED",
     }
-    assert error.error_details() == {
+    assert _details(error) == {
         "code": "local_api_error",
         "sonos_code": "ERROR_COMMAND_FAILED",
     }
@@ -63,7 +65,7 @@ def test_local_api_error_from_response_without_error_code() -> None:
     error = LocalAPIError.from_response({"success": False}, {})
 
     assert str(error) == "local Sonos command failed"
-    assert error.error_details() == {"code": "local_api_error"}
+    assert _details(error) == {"code": "local_api_error"}
 
 
 def test_local_api_error_response_property_returns_a_copy() -> None:
@@ -78,20 +80,20 @@ def test_local_api_error_response_property_returns_a_copy() -> None:
 def test_speaker_not_found_error_details_with_and_without_query() -> None:
     with_query = SpeakerNotFoundError("no match", query="kitchen")
     assert with_query.query == "kitchen"
-    assert with_query.error_details() == {
+    assert _details(with_query) == {
         "code": "speaker_not_found",
         "query": "kitchen",
     }
 
     without_query = SpeakerNotFoundError("no match")
     assert without_query.query is None
-    assert without_query.error_details() == {"code": "speaker_not_found"}
+    assert _details(without_query) == {"code": "speaker_not_found"}
 
 
 def test_ambiguous_speaker_error_details() -> None:
     error = AmbiguousSpeakerError("office", ["Office", "Office 2"])
 
-    assert error.error_details() == {
+    assert _details(error) == {
         "code": "ambiguous_speaker",
         "query": "office",
         "matches": ["Office", "Office 2"],
@@ -102,7 +104,7 @@ def test_subscription_error_details() -> None:
     error = SubscriptionError("failed", services=["AVTransport", "RenderingControl"])
 
     assert error.services == ("AVTransport", "RenderingControl")
-    assert error.error_details() == {
+    assert _details(error) == {
         "code": "subscription_error",
         "services": ["AVTransport", "RenderingControl"],
     }
@@ -111,7 +113,7 @@ def test_subscription_error_details() -> None:
 def test_upnp_error_details() -> None:
     error = UPnPError("701", "Transition not available")
 
-    assert error.error_details() == {
+    assert _details(error) == {
         "code": "upnp_error",
         "upnp_code": "701",
         "description": "Transition not available",

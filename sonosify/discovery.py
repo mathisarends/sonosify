@@ -9,12 +9,12 @@ import httpx2
 from .client import DEFAULT_TIMEOUT_SECONDS, SpeakerClient
 from .errors import DiscoveryError
 from .models import Group, SpeakerInfo
-from .parsing import _element_text, _find_element
-from .ssdp import _find_player_locations
+from .parsing import element_text, find_element
+from .ssdp import find_player_locations
 from .topology import SonosSystem
-from .zone_groups import _Household, _parse_household
+from .zone_groups import Household, parse_household
 
-_DEFAULT_DISCOVERY_TIMEOUT_SECONDS = 2.0
+DEFAULT_DISCOVERY_TIMEOUT_SECONDS = 2.0
 _UUID_PREFIX = "uuid:"
 
 
@@ -28,11 +28,11 @@ class _DeviceTag(StrEnum):
 async def discover(
     *,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
-    discovery_timeout_seconds: float = _DEFAULT_DISCOVERY_TIMEOUT_SECONDS,
+    discovery_timeout_seconds: float = DEFAULT_DISCOVERY_TIMEOUT_SECONDS,
     include_invisible: bool = False,
 ) -> SonosSystem:
     locations = await asyncio.to_thread(
-        _find_player_locations, discovery_timeout_seconds
+        find_player_locations, discovery_timeout_seconds
     )
     if not locations:
         raise DiscoveryError("no Sonos speakers discovered via SSDP")
@@ -45,16 +45,15 @@ async def discover(
 
     household = await _query_household(speakers, timeout_seconds)
     if household is None:
-        household = _Household(speakers, _groups_from_speakers(speakers))
+        household = Household(speakers, _groups_from_speakers(speakers))
     return _system(household, timeout_seconds, include_invisible=include_invisible)
 
 
-async def _regrouped(
+async def regrouped(
     system: SonosSystem, client: SpeakerClient, *, include_invisible: bool
 ) -> SonosSystem | None:
-    """Read the current topology from one player, without searching the network."""
     state = await client.get_zone_group_state()
-    household = _parse_household(state, _by_uid(system.speakers))
+    household = parse_household(state, _by_uid(system.speakers))
     if household is None:
         return None
     return _system(
@@ -63,11 +62,29 @@ async def _regrouped(
 
 
 def _system(
-    household: _Household, timeout_seconds: float, *, include_invisible: bool
+    household: Household, timeout_seconds: float, *, include_invisible: bool
 ) -> SonosSystem:
     if not include_invisible:
         household = _without_invisible(household)
     return SonosSystem(household.speakers, household.groups, timeout_seconds)
+
+
+async def _query_household(
+    speakers: tuple[SpeakerInfo, ...], timeout_seconds: float
+) -> Household | None:
+    by_uid = _by_uid(speakers)
+    for speaker in speakers:
+        try:
+            async with SpeakerClient.from_speaker(
+                speaker, timeout_seconds=timeout_seconds
+            ) as client:
+                state = await client.get_zone_group_state()
+        except Exception:  # noqa: BLE001 -- any other player can report the whole household
+            continue
+        household = parse_household(state, by_uid)
+        if household is not None:
+            return household
+    return None
 
 
 def _by_uid(speakers: tuple[SpeakerInfo, ...]) -> dict[str, SpeakerInfo]:
@@ -100,38 +117,19 @@ async def _speaker_from_location(
 def _speaker_from_device_xml(location: str, xml_text: str) -> SpeakerInfo:
     parsed = urlparse(location)
     root = ElementTree.fromstring(xml_text)
-    device = _find_element(root, _DeviceTag.DEVICE)
+    device = find_element(root, _DeviceTag.DEVICE)
     if device is None:
         device = root
-    room = _element_text(device, _DeviceTag.ROOM_NAME) or _element_text(
+    room = element_text(device, _DeviceTag.ROOM_NAME) or element_text(
         device, _DeviceTag.FRIENDLY_NAME
     )
-    uid = _element_text(device, _DeviceTag.UDN).removeprefix(_UUID_PREFIX)
+    uid = element_text(device, _DeviceTag.UDN).removeprefix(_UUID_PREFIX)
     return SpeakerInfo(
         ip=parsed.hostname or "", port=parsed.port or 1400, room_name=room, uid=uid
     )
 
 
-async def _query_household(
-    speakers: tuple[SpeakerInfo, ...], timeout_seconds: float
-) -> _Household | None:
-    by_uid = _by_uid(speakers)
-    for speaker in speakers:
-        try:
-            async with SpeakerClient.from_speaker(
-                speaker, timeout_seconds=timeout_seconds
-            ) as client:
-                state = await client.get_zone_group_state()
-        except Exception:
-            # Any player knows the whole household, so one that fails is skipped.
-            continue
-        household = _parse_household(state, by_uid)
-        if household is not None:
-            return household
-    return None
-
-
-def _without_invisible(household: _Household) -> _Household:
+def _without_invisible(household: Household) -> Household:
     speakers = tuple(s for s in household.speakers if not s.invisible)
     groups = tuple(
         Group(
@@ -142,7 +140,7 @@ def _without_invisible(household: _Household) -> _Household:
         for group in household.groups
         if any(not s.invisible for s in group.members)
     )
-    return _Household(speakers, groups)
+    return Household(speakers, groups)
 
 
 def _groups_from_speakers(speakers: tuple[SpeakerInfo, ...]) -> tuple[Group, ...]:

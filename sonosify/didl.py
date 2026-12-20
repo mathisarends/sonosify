@@ -1,8 +1,9 @@
 from html import escape
 from xml.etree import ElementTree
 
+from .errors import LocalAPIError
 from .models import Favorite, Track
-from .parsing import _element_text, _find_element, _local_name
+from .parsing import element_text, find_element, local_name
 
 _DIDL_NS = "urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"
 _DC_NS = "http://purl.org/dc/elements/1.1/"
@@ -21,10 +22,23 @@ def parse_track_metadata(
     except ElementTree.ParseError:
         return Track(uri=uri, duration=duration, position=position)
 
-    item = _find_element(root, "item")
+    item = find_element(root, "item")
     if item is None:
         item = root
     return _track(item, uri=uri, duration=duration, position=position)
+
+
+def parse_device_uid(description: bytes) -> str:
+    try:
+        root = ElementTree.fromstring(description)
+    except ElementTree.ParseError as exc:
+        raise LocalAPIError("player returned invalid device metadata") from exc
+    for element in root.iter():
+        if local_name(element.tag) == "UDN" and element.text:
+            uid = element.text.strip().removeprefix("uuid:")
+            if uid:
+                return uid
+    raise LocalAPIError("player device metadata contains no UDN")
 
 
 def parse_queue(metadata: str, *, first_position: int) -> list[Track]:
@@ -36,10 +50,10 @@ def parse_queue(metadata: str, *, first_position: int) -> list[Track]:
     except ElementTree.ParseError:
         return []
 
-    items = (item for item in root.iter() if _local_name(item.tag) == "item")
+    items = (item for item in root.iter() if local_name(item.tag) == "item")
     tracks = []
     for position, item in enumerate(items, start=first_position):
-        resource = _find_element(item, "res")
+        resource = find_element(item, "res")
         duration = "" if resource is None else resource.get("duration", "")
         tracks.append(_track(item, uri="", duration=duration, position=position))
     return tracks
@@ -56,30 +70,21 @@ def parse_favorites(metadata: str) -> list[Favorite]:
 
     favorites: list[Favorite] = []
     for item in root.iter():
-        if _local_name(item.tag) not in {"item", "container"}:
+        if local_name(item.tag) not in {"item", "container"}:
             continue
         favorites.append(
             Favorite(
-                title=_element_text(item, "title"),
-                uri=_element_text(item, "res"),
-                # The item describes the favorites list entry; the metadata the
-                # player needs to start the favorite is embedded in it.
-                metadata=_element_text(item, "resMD")
+                title=element_text(item, "title"),
+                uri=element_text(item, "res"),
+                metadata=element_text(item, "resMD")
                 or ElementTree.tostring(item, encoding="unicode"),
-                album_art_uri=_element_text(item, "albumArtURI"),
+                album_art_uri=element_text(item, "albumArtURI"),
             )
         )
     return favorites
 
 
 def radio_uri(uri: str) -> str:
-    """Rewrite a plain http(s) stream URL to the x-rincon-mp3radio scheme.
-
-    Sonos renderers validate the res protocolInfo declared in the DIDL
-    metadata against the CurrentURI's own scheme; a plain http(s) URI paired
-    with x-rincon-mp3radio metadata is rejected as an illegal MIME type
-    (UPnP error 714).
-    """
     if uri.startswith(("http://", "https://")):
         return f"x-rincon-mp3radio://{uri.split('://', 1)[1]}"
     return uri
@@ -104,11 +109,11 @@ def _track(
     item: ElementTree.Element, *, uri: str, duration: str, position: int | None
 ) -> Track:
     return Track(
-        title=_element_text(item, "title"),
-        creator=_element_text(item, "creator"),
-        album=_element_text(item, "album"),
-        uri=uri or _element_text(item, "res"),
-        album_art_uri=_element_text(item, "albumArtURI"),
+        title=element_text(item, "title"),
+        creator=element_text(item, "creator"),
+        album=element_text(item, "album"),
+        uri=uri or element_text(item, "res"),
+        album_art_uri=element_text(item, "albumArtURI"),
         duration=duration,
         position=position,
     )

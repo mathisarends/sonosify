@@ -1,9 +1,6 @@
 from enum import StrEnum
-from typing import Annotated
 
 from pydantic import BeforeValidator
-
-from ..models import PlayMode, TransportState
 
 _UPNP_ALIAS_WORDS = {
     "av": "AV",
@@ -33,7 +30,7 @@ _NON_UPNP_EVENT_FIELDS = frozenset(
 )
 
 
-def _upnp_alias(name: str) -> str:
+def upnp_alias(name: str) -> str:
     if name in _NON_UPNP_EVENT_FIELDS:
         return name
     return "".join(
@@ -41,27 +38,25 @@ def _upnp_alias(name: str) -> str:
     )
 
 
-def _number(value: object) -> object:
+def number_or_none(value: object) -> object:
     if not isinstance(value, str):
         return value
     return int(value) if value.lstrip("-").isdigit() else None
 
 
-def _flag(value: object) -> object:
+def flag_or_none(value: object) -> object:
     if not isinstance(value, str):
         return value
     return {"1": True, "true": True, "0": False, "false": False}.get(value.casefold())
 
 
-def _csv(value: object) -> object:
+def split_csv(value: object) -> object:
     if not isinstance(value, str):
         return value
     return tuple(part.strip() for part in value.split(",") if part.strip())
 
 
-def _enum_or_none[E: StrEnum](enum: type[E]) -> BeforeValidator:
-    """UPnP players emit values outside the documented range; never reject them."""
-
+def known_member_or_none[E: StrEnum](enum: type[E]) -> BeforeValidator:
     def coerce(value: object) -> object:
         if not isinstance(value, str):
             return value
@@ -71,10 +66,3 @@ def _enum_or_none[E: StrEnum](enum: type[E]) -> BeforeValidator:
             return None
 
     return BeforeValidator(coerce)
-
-
-type _Number = Annotated[int | None, BeforeValidator(_number)]
-type _Flag = Annotated[bool | None, BeforeValidator(_flag)]
-type _CSV = Annotated[tuple[str, ...], BeforeValidator(_csv)]
-type _State = Annotated[TransportState | None, _enum_or_none(TransportState)]
-type _PlayMode = Annotated[PlayMode | None, _enum_or_none(PlayMode)]

@@ -1,6 +1,6 @@
 import pytest
 
-from sonosify import EventService
+from sonosify import EventService, InvalidArgumentError
 from sonosify.events.services import normalize_service, require_service
 
 
@@ -16,5 +16,5 @@ def test_normalize_service_returns_none_for_unknown_service() -> None:
 
 
 def test_require_service_rejects_unknown_service() -> None:
-    with pytest.raises(ValueError, match="unsupported event service"):
+    with pytest.raises(InvalidArgumentError, match="unsupported event service"):
         require_service("nonexistent")

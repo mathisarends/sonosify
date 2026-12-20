@@ -1,7 +1,11 @@
-from enum import StrEnum as _StrEnum
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .errors import InvalidArgumentError
 
 
-class _UPnPService(_StrEnum):
+class UPnPService(StrEnum):
     AV_TRANSPORT = "MediaRenderer/AVTransport"
     RENDERING_CONTROL = "MediaRenderer/RenderingControl"
     GROUP_RENDERING_CONTROL = "MediaRenderer/GroupRenderingControl"
@@ -19,14 +23,22 @@ class _UPnPService(_StrEnum):
         return f"urn:schemas-upnp-org:service:{name}:1"
 
 
-class _ControlNamespace(_StrEnum):
+class ControlNamespace(StrEnum):
     AUDIO_CLIP = "audioClip:1"
     PLAYER_VOLUME = "playerVolume:1"
 
 
-def _duck_options(duration_millis: int | None) -> dict[str, object]:
+class ControlCommand(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    namespace: ControlNamespace
+    command: str
+    player_id: str = Field(serialization_alias="playerId")
+
+
+def duck_options(duration_millis: int | None) -> dict[str, int]:
     if duration_millis is None:
         return {}
     if not 1 <= duration_millis <= 60_000:
-        raise ValueError("duration_millis must be between 1 and 60000")
+        raise InvalidArgumentError("duration_millis must be between 1 and 60000")
     return {"durationMillis": duration_millis}

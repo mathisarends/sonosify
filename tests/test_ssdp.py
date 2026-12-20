@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 import pytest
 
 from sonosify.ssdp import (
-    _find_player_locations,  # smelt: ignore[TST002] -- the socket boundary below discover()
+    find_player_locations,
 )
 
 _SPEAKER_REPLY = b"HTTP/1.1 200 OK\r\nLOCATION: http://speaker/device.xml\r\n\r\n"
@@ -90,7 +90,7 @@ def test_searches_every_local_interface_once(install_sockets: _InstallSockets) -
         },
     )
 
-    locations = _find_player_locations(0.1)
+    locations = find_player_locations(0.1)
 
     assert locations == {"http://speaker/device.xml"}
     assert [sock.address for sock in sockets] == [
@@ -106,7 +106,7 @@ def test_searches_for_zone_players_on_the_ssdp_group(
 ) -> None:
     sockets = install_sockets(addresses=["192.168.1.10"], replies={})
 
-    _find_player_locations(0.1)
+    find_player_locations(0.1)
 
     ((message, address),) = sockets[0].sent
     assert address == ("239.255.255.250", 1900)
@@ -123,7 +123,7 @@ def test_skips_interfaces_that_cannot_be_bound(
         unbindable=["192.168.1.10"],
     )
 
-    locations = _find_player_locations(0.1)
+    locations = find_player_locations(0.1)
 
     assert locations == {"http://speaker/device.xml"}
     assert [sock.closed for sock in sockets] == [True, True, True]
@@ -134,7 +134,7 @@ def test_ignores_sockets_that_have_nothing_to_read(
 ) -> None:
     sockets = install_sockets(addresses=["192.168.1.10"], replies={})
 
-    assert _find_player_locations(0.1) == set()
+    assert find_player_locations(0.1) == set()
     assert sockets[0].closed
 
 
@@ -145,7 +145,7 @@ def test_searches_the_default_interface_if_the_lookup_fails(
         addresses=OSError("no dns available"), replies={"0.0.0.0": _SPEAKER_REPLY}
     )
 
-    locations = _find_player_locations(0.1)
+    locations = find_player_locations(0.1)
 
     assert locations == {"http://speaker/device.xml"}
     assert [sock.address for sock in sockets] == ["0.0.0.0"]
@@ -157,7 +157,7 @@ def test_searches_the_default_interface_if_the_hostname_is_a_loopback(
 ) -> None:
     sockets = install_sockets(addresses=[loopback], replies={"0.0.0.0": _SPEAKER_REPLY})
 
-    locations = _find_player_locations(0.1)
+    locations = find_player_locations(0.1)
 
     assert locations == {"http://speaker/device.xml"}
     assert [sock.address for sock in sockets] == ["0.0.0.0"]

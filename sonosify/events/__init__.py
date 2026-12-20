@@ -1,5 +1,3 @@
-"""Event subscription and typed UPnP NOTIFY parsing for Sonos speakers."""
-
 from .models import (
     AlarmClockEvent as AlarmClockEvent,
     AudioInEvent as AudioInEvent,

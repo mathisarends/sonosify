@@ -1,23 +1,27 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 
 import httpx2
 import pytest
 
 import sonosify.client as client_module
+import sonosify.clip.player as player_module
 import sonosify.controller as controller_module
 from sonosify import (
     AudioClipOptions,
     DiscoveryError,
     EventService,
+    InvalidArgumentError,
+    LifecycleError,
     NetworkError,
     SonosController,
     SonosSystem,
+    SpeakerClient,
     SpeakerInfo,
     UPnPError,
 )
-from sonosify.clip.websocket import AudioClipWebSocket
 
 
 @pytest.fixture
@@ -51,7 +55,7 @@ def test_controller_configuration_is_read_only() -> None:
 async def test_controller_requires_context(operation: str) -> None:
     controller = SonosController()
     for _ in range(2):
-        with pytest.raises(RuntimeError, match="async with SonosController"):
+        with pytest.raises(LifecycleError, match="async with SonosController"):
             await getattr(controller, operation)()
         async with controller:
             pass
@@ -99,7 +103,7 @@ async def test_direct_ip_skips_discovery(monkeypatch: pytest.MonkeyPatch) -> Non
         client = await sonos.speaker(ip="192.168.1.10")
         assert client.ip == "192.168.1.10"
         assert sonos.system is None
-        with pytest.raises(ValueError, match="either"):
+        with pytest.raises(InvalidArgumentError, match="either"):
             await sonos.speaker("Kitchen", ip=client.ip)
 
 
@@ -189,7 +193,9 @@ async def test_shortcuts_reuse_clients_and_target_room_volume(
 
 
 async def test_concurrent_first_lookups_share_discovery(
-    monkeypatch: pytest.MonkeyPatch, household: SonosSystem
+    monkeypatch: pytest.MonkeyPatch,
+    household: SonosSystem,
+    spawn: Callable[..., asyncio.Task[object]],
 ) -> None:
     started, release = asyncio.Event(), asyncio.Event()
     calls = 0
@@ -203,32 +209,26 @@ async def test_concurrent_first_lookups_share_discovery(
 
     monkeypatch.setattr(controller_module, "discover", discover)
     async with SonosController() as sonos:
-        pending = [asyncio.create_task(sonos.speaker("Kitchen"))]
-        try:
-            await asyncio.wait_for(started.wait(), timeout=1)
-            pending.extend(
-                asyncio.create_task(sonos.speaker(room))
-                for room in ("Office", "Kitchen")
-            )
-            pending.append(asyncio.create_task(sonos.speakers()))
-            release.set()
-            first, office, repeated, speakers = await asyncio.wait_for(
-                asyncio.gather(*pending), timeout=1
-            )
-            assert first is repeated
-            assert office.ip == "192.168.1.11"
-            assert speakers == (first, office)
-            assert calls == 1
-        finally:
-            release.set()
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+        kitchen = spawn(sonos.speaker("Kitchen"))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        pending = asyncio.gather(
+            kitchen,
+            spawn(sonos.speaker("Office")),
+            spawn(sonos.speaker("Kitchen")),
+            spawn(sonos.speakers()),
+        )
+        release.set()
+        first, office, repeated, speakers = await asyncio.wait_for(pending, timeout=1)
+        assert first is repeated
+        assert office.ip == "192.168.1.11"
+        assert speakers == (first, office)
+        assert calls == 1
 
 
-@pytest.mark.parametrize("cancel_first", [False, True])
-async def test_failed_or_cancelled_discovery_can_retry(
-    monkeypatch: pytest.MonkeyPatch, household: SonosSystem, cancel_first: bool
+async def test_failed_discovery_fails_every_waiting_lookup_and_can_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    household: SonosSystem,
+    spawn: Callable[..., asyncio.Task[SpeakerClient]],
 ) -> None:
     started, release = asyncio.Event(), asyncio.Event()
     calls = 0
@@ -239,49 +239,60 @@ async def test_failed_or_cancelled_discovery_can_retry(
         if calls == 1:
             started.set()
             await release.wait()
-            if not cancel_first:
-                raise DiscoveryError("temporarily unavailable")
+            raise DiscoveryError("temporarily unavailable")
         return household
 
     monkeypatch.setattr(controller_module, "discover", discover)
     async with SonosController() as sonos:
-        first = asyncio.create_task(sonos.speaker("Kitchen"))
-        second = None
-        try:
-            await asyncio.wait_for(started.wait(), timeout=1)
-            second = asyncio.create_task(sonos.speaker("Kitchen"))
-            if cancel_first:
-                first.cancel()
-            release.set()
-            with pytest.raises(
-                asyncio.CancelledError if cancel_first else DiscoveryError
-            ):
-                await asyncio.wait_for(first, timeout=1)
-            if cancel_first:
-                client = await asyncio.wait_for(second, timeout=1)
-                assert calls == 1
-            else:
-                with pytest.raises(DiscoveryError):
-                    await asyncio.wait_for(second, timeout=1)
-                client = await sonos.speaker("Kitchen")
-                assert calls == 2
-            assert client.ip == "192.168.1.10"
-        finally:
-            first.cancel()
-            if second is not None:
-                second.cancel()
-            await asyncio.gather(
-                first,
-                *(() if second is None else (second,)),
-                return_exceptions=True,
-            )
+        first = spawn(sonos.speaker("Kitchen"))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        second = spawn(sonos.speaker("Kitchen"))
+        release.set()
+        with pytest.raises(DiscoveryError):
+            await asyncio.wait_for(first, timeout=1)
+        with pytest.raises(DiscoveryError):
+            await asyncio.wait_for(second, timeout=1)
+        client = await sonos.speaker("Kitchen")
+
+    assert client.ip == "192.168.1.10"
+    assert calls == 2
+
+
+async def test_cancelled_lookup_does_not_cancel_the_shared_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+    household: SonosSystem,
+    spawn: Callable[..., asyncio.Task[SpeakerClient]],
+) -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def discover(**kwargs: object) -> SonosSystem:
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()
+        return household
+
+    monkeypatch.setattr(controller_module, "discover", discover)
+    async with SonosController() as sonos:
+        first = spawn(sonos.speaker("Kitchen"))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        second = spawn(sonos.speaker("Kitchen"))
+        first.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(first, timeout=1)
+        client = await asyncio.wait_for(second, timeout=1)
+
+    assert client.ip == "192.168.1.10"
+    assert calls == 1
 
 
 async def test_controller_reentry_and_nested_context(household: SonosSystem) -> None:
     controller = SonosController()
     async with controller:
         first = await controller.speaker("Kitchen")
-        with pytest.raises(RuntimeError, match="already open"):
+        with pytest.raises(LifecycleError, match="already open"):
             async with controller:
                 pass
         assert not first.is_closed
@@ -304,7 +315,7 @@ async def test_controller_closes_all_resources_even_when_cleanup_fails(
         if len(closed) == 1:
             raise RuntimeError("cleanup failed")
 
-    monkeypatch.setattr(AudioClipWebSocket, "close", close)
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "close", close)
 
     with pytest.raises(RuntimeError, match="cleanup failed"):
         async with SonosController() as sonos:
@@ -324,8 +335,20 @@ async def test_controller_closes_clients_on_body_error() -> None:
     assert client.is_closed and client._http.is_closed
 
 
+@pytest.fixture
+def clip_players(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    players: list[str] = []
+
+    async def command(self, header, options=None):
+        players.append(header["playerId"])
+        return {"id": "clip-1", "name": "test", "appId": "test"}
+
+    monkeypatch.setattr(player_module.AudioClipWebSocket, "send_command", command)
+    return players
+
+
 async def test_room_handles_route_transport_but_keep_volume_clips_and_grouping_local(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, clip_players: list[str]
 ) -> None:
     kitchen = SpeakerInfo(ip="192.168.1.10", room_name="Kitchen", uid="k")
     office = SpeakerInfo(
@@ -336,7 +359,6 @@ async def test_room_handles_route_transport_but_keep_volume_clips_and_grouping_l
         SonosSystem((kitchen, office.model_copy(update={"coordinator_uid": "o"})), ()),
     ]
     calls: list[tuple[str, str, dict[str, object]]] = []
-    clip_players: list[str] = []
 
     async def discover(**kwargs: object) -> SonosSystem:
         return systems.pop(0)
@@ -347,13 +369,8 @@ async def test_room_handles_route_transport_but_keep_volume_clips_and_grouping_l
             return {"FirstTrackNumberEnqueued": "1"}
         return {}
 
-    async def command(self, header, options=None):
-        clip_players.append(header["playerId"])
-        return {"id": "clip-1", "name": "test", "appId": "test"}
-
     monkeypatch.setattr(controller_module, "discover", discover)
     monkeypatch.setattr(client_module, "soap_call", soap)
-    monkeypatch.setattr(AudioClipWebSocket, "send_command", command)
 
     async with SonosController() as sonos:
         room = await sonos.speaker("Office")
@@ -371,7 +388,6 @@ async def test_room_handles_route_transport_but_keep_volume_clips_and_grouping_l
         assert clip_players == ["o"]
         calls.clear()
         await room.set_group_volume(25)
-        # Regrouping expires the topology; the fake player cannot report a new one.
         assert [(endpoint.split("/")[2], action) for endpoint, action, _ in calls] == [
             (f"{office.ip}:1400", "GetZoneGroupState"),
             (f"{kitchen.ip}:1400", "SetGroupVolume"),
@@ -442,8 +458,6 @@ async def test_pending_subscription_does_not_block_lookups_and_is_cancelled_on_c
 
 
 class _Players:
-    """Two rooms whose grouping changes behind the controller's back."""
-
     def __init__(self) -> None:
         self.kitchen = SpeakerInfo(ip="192.168.1.10", room_name="Kitchen", uid="k")
         self.office = SpeakerInfo(
@@ -576,13 +590,22 @@ async def test_concurrent_commands_share_one_topology_read(players: _Players) ->
     assert {host for host, _ in players.calls} == {players.office.ip}
 
 
-@pytest.mark.parametrize("fails", [False, True])
-async def test_regrouping_expires_the_topology(
-    players: _Players, monkeypatch: pytest.MonkeyPatch, fails: bool
+async def test_regrouping_expires_the_topology(players: _Players) -> None:
+    async with SonosController() as sonos:
+        office = await sonos.speaker("Office")
+        players.office_coordinator = "o"
+        await office.unjoin()
+        await office.play()
+
+    assert players.calls[-1] == (players.office.ip, "Play")
+
+
+async def test_regrouping_expires_the_topology_even_if_its_response_is_lost(
+    players: _Players, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def soap(http, endpoint, service, action, args) -> dict[str, str]:
         response = await players.soap(http, endpoint, service, action, args)
-        if fails and action == "BecomeCoordinatorOfStandaloneGroup":
+        if action == "BecomeCoordinatorOfStandaloneGroup":
             raise NetworkError("response lost")
         return response
 
@@ -591,10 +614,7 @@ async def test_regrouping_expires_the_topology(
     async with SonosController() as sonos:
         office = await sonos.speaker("Office")
         players.office_coordinator = "o"
-        if fails:
-            with pytest.raises(NetworkError):
-                await office.unjoin()
-        else:
+        with pytest.raises(NetworkError):
             await office.unjoin()
         await office.play()
 
@@ -608,12 +628,13 @@ async def test_group_change_during_a_topology_read_expires_its_result(
         office = await sonos.speaker("Office")
         await office.unjoin()
         players.read = asyncio.Event()
-        pending = asyncio.create_task(office.play())
-        while not players.topology_reads:
-            await asyncio.sleep(0)
-        await office.unjoin()
-        players.read.set()
-        await asyncio.wait_for(pending, timeout=1)
+        async with asyncio.timeout(1):
+            pending = asyncio.create_task(office.play())
+            while not players.topology_reads:
+                await asyncio.sleep(0)
+            await office.unjoin()
+            players.read.set()
+            await pending
         players.office_coordinator = "o"
         await office.pause()
 

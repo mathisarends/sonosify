@@ -42,8 +42,6 @@ def _soap_response(body: str) -> str:
 
 
 class _FakeAsyncClient:
-    """Stands in for httpx2.AsyncClient at the network boundary discover() uses."""
-
     def __init__(self, handler, **kwargs: object) -> None:
         self._handler = handler
 
@@ -94,7 +92,7 @@ def _install_fake_network(
         return httpx2.Response(200, text=_soap_response(response_body))
 
     monkeypatch.setattr(
-        discovery_module, "_find_player_locations", find_player_locations
+        discovery_module, "find_player_locations", find_player_locations
     )
     monkeypatch.setattr(
         discovery_module.httpx2,

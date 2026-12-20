@@ -6,7 +6,7 @@ from xml.etree import ElementTree
 import httpx2
 
 from .errors import LocalAPIError, NetworkError, UPnPError
-from .parsing import _find_element, _local_name
+from .parsing import find_element, local_name
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +17,7 @@ async def soap_call(
     client: httpx2.AsyncClient,
     endpoint_url: str,
     service_urn: str,
+    *,
     action: str,
     args: Mapping[str, object] | None = None,
 ) -> dict[str, str]:
@@ -74,13 +75,13 @@ def _parse_response(raw: str | bytes) -> dict[str, str]:
         root = ElementTree.fromstring(raw)
     except ElementTree.ParseError as exc:
         raise LocalAPIError("player returned an invalid SOAP response") from exc
-    body = _find_element(root, "Body")
+    body = find_element(root, "Body")
     if body is None or not list(body):
         return {}
 
     response = list(body)[0]
     return {
-        _local_name(child.tag): "".join(child.itertext()) for child in list(response)
+        local_name(child.tag): "".join(child.itertext()) for child in list(response)
     }
 
 
@@ -90,14 +91,14 @@ def _parse_upnp_error(raw: str | bytes) -> UPnPError | None:
     except ElementTree.ParseError:
         return None
 
-    upnp = _find_element(root, "UPnPError")
+    upnp = find_element(root, "UPnPError")
     if upnp is None:
         return None
 
     code = ""
     description = ""
     for child in list(upnp):
-        name = _local_name(child.tag)
+        name = local_name(child.tag)
         if name == "errorCode":
             code = (child.text or "").strip()
         elif name == "errorDescription":

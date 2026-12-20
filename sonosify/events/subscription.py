@@ -8,9 +8,10 @@ from xml.etree import ElementTree
 
 import httpx2
 
-from ..errors import SubscriptionError
-from ..network import _local_ip_for
-from ..parsing import _int_or_none, _parse_headers
+from sonosify.errors import SubscriptionError
+from sonosify.network import local_ip_for
+from sonosify.parsing import int_or_none, parse_headers
+
 from .models import SonosEvent, SubscriptionLost, SubscriptionRestored
 from .parsing import parse_notify_event
 from .registry import event_path
@@ -22,14 +23,10 @@ _SUBSCRIPTION_TIMEOUT_SECONDS = 300
 _RENEW_INTERVAL_SECONDS = _SUBSCRIPTION_TIMEOUT_SECONDS / 2
 _RETRY_INTERVAL_SECONDS = 5.0
 _MAX_RETRY_INTERVAL_SECONDS = 60.0
-# UNSUBSCRIBE is a courtesy: a player that does not answer drops the subscription
-# after its TIMEOUT, which is no reason to keep the caller waiting.
 _UNSUBSCRIBE_TIMEOUT_SECONDS = 2.0
-# Any host on the network can reach the callback server.
 _CALLBACK_TIMEOUT_SECONDS = 10.0
 _MAX_NOTIFY_BYTES = 4 * 1024 * 1024
 
-# Only the group coordinator has the values of these services.
 _COORDINATOR_SERVICES = frozenset(
     {
         EventService.AV_TRANSPORT,
@@ -45,15 +42,13 @@ class _PlayerAddress(NamedTuple):
 
 
 class _Lease(NamedTuple):
-    """One subscription accepted by the player at ``address``."""
-
     service: EventService
     address: _PlayerAddress
     path: str
     sid: str
 
 
-class _EventSubscription:
+class EventSubscription:
     def __init__(
         self,
         ip: str,
@@ -65,12 +60,6 @@ class _EventSubscription:
         request_timeout_seconds: float = 15.0,
         locate_coordinator: Callable[[], Awaitable[tuple[str, int]]] | None = None,
     ) -> None:
-        """Subscribe to the services of the player at ``ip``.
-
-        ``locate_coordinator`` returns the current address of its group coordinator,
-        where the services in ``_COORDINATOR_SERVICES`` are subscribed instead. They
-        move along whenever the player reports a topology change.
-        """
         self._room = _PlayerAddress(ip, port)
         self._locate_coordinator = locate_coordinator
         self._services = tuple(require_service(service) for service in services)
@@ -113,12 +102,10 @@ class _EventSubscription:
         try:
             await asyncio.shield(self._startup)
         except BaseException:
-            # Roll back SUBSCRIBE requests already accepted before startup failed.
             await self.close()
             raise
 
     async def close(self) -> None:
-        # The generator and its client can close the subscription concurrently.
         if self._cleanup is None:
             self._cleanup = asyncio.create_task(self._close())
         await asyncio.shield(self._cleanup)
@@ -132,7 +119,7 @@ class _EventSubscription:
 
     async def _start(self) -> None:
         callback_host = self._callback_host or await asyncio.to_thread(
-            _local_ip_for, self._room.ip
+            local_ip_for, self._room.ip
         )
         self._server = await asyncio.start_server(
             self._handle_connection, callback_host, self._callback_port
@@ -144,10 +131,8 @@ class _EventSubscription:
         coordinator = self._room
         if self._follows_coordinator:
             coordinator = await self._coordinator()
-            # Requested or not, topology events tell when the coordinator changes.
             services[EventService.ZONE_GROUP_TOPOLOGY] = None
 
-        # HTControl, for example, returns 503 on players without a home theater input.
         failures: dict[EventService, Exception] = {}
         rejected: httpx2.HTTPError | None = None
         for service in services:
@@ -183,16 +168,14 @@ class _EventSubscription:
         await asyncio.gather(*tasks, return_exceptions=True)
 
         self._events.shutdown(immediate=True)
-        await asyncio.gather(
-            *(self._unsubscribe(lease) for lease in self._leases.values())
-        )
+        farewells = [self._unsubscribe(lease) for lease in self._leases.values()]
+        await asyncio.gather(*farewells)
         self._leases.clear()
         self._callback_paths.clear()
         self._failures.clear()
 
         if self._server is not None:
             self._server.close()
-            # wait_closed() also waits for peers that never finish their request.
             self._server.abort_clients()
             await self._server.wait_closed()
             self._server = None
@@ -201,9 +184,6 @@ class _EventSubscription:
     async def _handle_connection(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        # A half-open connection or a truncated request must cost one NOTIFY,
-        # not the callback server: asyncio drops the failing task either way,
-        # but an unhandled error here also loses the acknowledgement.
         try:
             async with asyncio.timeout(_CALLBACK_TIMEOUT_SECONDS):
                 await self._serve_notify(reader, writer)
@@ -220,19 +200,16 @@ class _EventSubscription:
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         raw_headers = await reader.readuntil(b"\r\n\r\n")
-        request_line, headers = _parse_headers(raw_headers.decode(errors="ignore"))
+        request_line, headers = parse_headers(raw_headers.decode(errors="ignore"))
         method, path, *_ = (*request_line.split(), "", "")
-        length = _int_or_none(headers.get("content-length")) or 0
+        length = int_or_none(headers.get("content-length")) or 0
         if length > _MAX_NOTIFY_BYTES:
             status = "413 Content Too Large"
         elif method.upper() != "NOTIFY":
             status = "405 Method Not Allowed"
         elif (service := self._callback_paths.get(path)) is None:
-            # Only the player that received the random path in CALLBACK knows it.
             status = "404 Not Found"
         else:
-            # A player that does not get its 200 back re-sends and eventually
-            # drops the subscription, so acknowledge even unusable payloads.
             status = "200 OK"
             body = await reader.readexactly(length)
             try:
@@ -255,18 +232,11 @@ class _EventSubscription:
             body,
             service=service,
             sid=headers.get("sid", ""),
-            sequence=_int_or_none(headers.get("seq")),
+            sequence=int_or_none(headers.get("seq")),
         )
         self._events.put_nowait(event)
 
     async def _renew_forever(self) -> None:
-        """UPnP subscriptions lapse after their TIMEOUT; refresh them at half-life.
-
-        Nothing short of cancellation may end this loop: once it stops, the
-        player forgets the subscription within one TIMEOUT and the process goes
-        silent forever. While a service is failing the loop retries with a
-        short backoff instead of waiting for the next half-life.
-        """
         retry = _RETRY_INTERVAL_SECONDS
         delay = retry if self._pending_services else _RENEW_INTERVAL_SECONDS
         while True:
@@ -288,14 +258,14 @@ class _EventSubscription:
                 (service, self._subscribe_pending(service))
                 for service in self._pending_services
             )
-            # An unexpected error must not end the renewal loop either.
             results = await asyncio.gather(*requests.values(), return_exceptions=True)
             for service, result in zip(requests, results, strict=True):
-                if isinstance(result, _Lease):
-                    self._leases[service] = result
-                    self._pending_services.discard(service)
-                elif isinstance(result, Exception):
-                    failures[service] = result
+                match result:
+                    case _Lease():
+                        self._leases[service] = result
+                        self._pending_services.discard(service)
+                    case Exception():
+                        failures[service] = result
         requested = {
             service: error
             for service, error in failures.items()
@@ -305,7 +275,6 @@ class _EventSubscription:
         return failures
 
     def _report_health(self, failures: dict[EventService, Exception]) -> None:
-        """Turn renewal outcomes into events, on transition only."""
         previous, self._failures = self._failures, failures
         if failures and set(failures) != set(previous):
             error = next(iter(failures.values()))
@@ -325,14 +294,12 @@ class _EventSubscription:
             )
 
     async def _follow_coordinator(self) -> None:
-        """Like the renewal loop, this must outlive any single failure."""
         while True:
             await self._topology_changed.wait()
             self._topology_changed.clear()
             try:
                 await self._move_to_coordinator()
-            except Exception as error:
-                # The group already changed, so waiting for another event is no option.
+            except Exception as error:  # noqa: BLE001 -- no other event announces this group change again
                 logger.warning("%s lost its coordinator: %r", self._room.ip, error)
                 await asyncio.sleep(_RETRY_INTERVAL_SECONDS)
                 self._topology_changed.set()
@@ -352,6 +319,14 @@ class _EventSubscription:
                 self._callback_paths.pop(previous.path, None)
                 await self._unsubscribe(previous)
 
+    async def _subscribe_pending(self, service: EventService) -> _Lease:
+        address = (
+            await self._coordinator()
+            if service in _COORDINATOR_SERVICES
+            else self._room
+        )
+        return await self._subscribe(service, address)
+
     async def _coordinator(self) -> _PlayerAddress:
         if self._locate_coordinator is None:
             return self._room
@@ -361,7 +336,6 @@ class _EventSubscription:
         self, service: EventService, address: _PlayerAddress
     ) -> _Lease:
         path = f"/sonosify/{service}/{uuid.uuid4().hex}"
-        # The player may send the first NOTIFY before it answers the SUBSCRIBE.
         self._callback_paths[path] = service
         try:
             sid = await self._request_subscription(service, address, path)
@@ -369,15 +343,6 @@ class _EventSubscription:
             del self._callback_paths[path]
             raise
         return _Lease(service, address, path, sid)
-
-    async def _subscribe_pending(self, service: EventService) -> _Lease:
-        # The room may have regrouped since the failed initial request.
-        address = (
-            await self._coordinator()
-            if service in _COORDINATOR_SERVICES
-            else self._room
-        )
-        return await self._subscribe(service, address)
 
     async def _renew(self, lease: _Lease) -> _Lease:
         try:
@@ -388,7 +353,6 @@ class _EventSubscription:
                 TIMEOUT=f"Second-{_SUBSCRIPTION_TIMEOUT_SECONDS}",
             )
         except httpx2.HTTPStatusError:
-            # 412 once the player has forgotten the SID: start a fresh one.
             sid = await self._request_subscription(
                 lease.service, lease.address, lease.path
             )

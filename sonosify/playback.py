@@ -1,23 +1,23 @@
-from .models import PlayMode as _PlayMode, RepeatMode as _RepeatMode
+from .models import PlayMode, RepeatMode
 
 
-def _repeat_from_play_mode(mode: _PlayMode) -> _RepeatMode:
-    if mode in {_PlayMode.REPEAT_ONE, _PlayMode.SHUFFLE_REPEAT_ONE}:
-        return _RepeatMode.ONE
-    if mode in {_PlayMode.REPEAT_ALL, _PlayMode.SHUFFLE}:
-        return _RepeatMode.ALL
-    return _RepeatMode.OFF
+def repeat_from_play_mode(mode: PlayMode) -> RepeatMode:
+    if mode in {PlayMode.REPEAT_ONE, PlayMode.SHUFFLE_REPEAT_ONE}:
+        return RepeatMode.ONE
+    if mode in {PlayMode.REPEAT_ALL, PlayMode.SHUFFLE}:
+        return RepeatMode.ALL
+    return RepeatMode.OFF
 
 
-def _play_mode(shuffle: bool, repeat: _RepeatMode) -> _PlayMode:
+def play_mode_for(shuffle: bool, repeat: RepeatMode) -> PlayMode:
     if shuffle:
         return {
-            _RepeatMode.OFF: _PlayMode.SHUFFLE_NOREPEAT,
-            _RepeatMode.ONE: _PlayMode.SHUFFLE_REPEAT_ONE,
-            _RepeatMode.ALL: _PlayMode.SHUFFLE,
+            RepeatMode.OFF: PlayMode.SHUFFLE_NOREPEAT,
+            RepeatMode.ONE: PlayMode.SHUFFLE_REPEAT_ONE,
+            RepeatMode.ALL: PlayMode.SHUFFLE,
         }[repeat]
     return {
-        _RepeatMode.OFF: _PlayMode.NORMAL,
-        _RepeatMode.ONE: _PlayMode.REPEAT_ONE,
-        _RepeatMode.ALL: _PlayMode.REPEAT_ALL,
+        RepeatMode.OFF: PlayMode.NORMAL,
+        RepeatMode.ONE: PlayMode.REPEAT_ONE,
+        RepeatMode.ALL: PlayMode.REPEAT_ALL,
     }[repeat]

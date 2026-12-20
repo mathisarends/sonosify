@@ -1,13 +1,12 @@
-import socket as _socket
+import socket
 
-from .errors import NetworkError as _NetworkError
+from .errors import NetworkError
 
 
-def _local_ip_for(remote_ip: str) -> str:
-    # Connecting a datagram socket sends nothing; it only selects the route.
+def local_ip_for(remote_ip: str) -> str:
     try:
-        with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as sock:
-            sock.connect((remote_ip, 1400))
-            return str(sock.getsockname()[0])
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route_probe:
+            route_probe.connect((remote_ip, 1400))
+            return str(route_probe.getsockname()[0])
     except OSError as exc:
-        raise _NetworkError(f"no local address reaches {remote_ip}: {exc}") from exc
+        raise NetworkError(f"no local address reaches {remote_ip}: {exc}") from exc

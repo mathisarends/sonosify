@@ -1,4 +1,4 @@
-from .client import SonosClient as SonosClient, SpeakerClient as SpeakerClient
+from .client import SpeakerClient as SpeakerClient
 from .clip import (
     AudioClip as AudioClip,
     AudioClipOptions as AudioClipOptions,
@@ -16,6 +16,9 @@ from .discovery import discover as discover
 from .errors import (
     AmbiguousSpeakerError as AmbiguousSpeakerError,
     DiscoveryError as DiscoveryError,
+    ErrorDetails as ErrorDetails,
+    InvalidArgumentError as InvalidArgumentError,
+    LifecycleError as LifecycleError,
     LocalAPIError as LocalAPIError,
     NetworkError as NetworkError,
     SonosifyError as SonosifyError,
@@ -56,7 +59,6 @@ from .models import (
     PlayMode as PlayMode,
     PositionInfo as PositionInfo,
     RepeatMode as RepeatMode,
-    Speaker as Speaker,
     SpeakerInfo as SpeakerInfo,
     Track as Track,
     TransportInfo as TransportInfo,

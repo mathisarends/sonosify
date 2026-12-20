@@ -30,8 +30,8 @@ async def test_soap_call_sorts_and_escapes_envelope_args() -> None:
             client,
             "http://host/Control",
             "urn:test",
-            "DoThing",
-            {"B": "x&y", "A": "1"},
+            action="DoThing",
+            args={"B": "x&y", "A": "1"},
         )
 
     envelope = requests[0].content.decode()
@@ -53,7 +53,9 @@ async def test_soap_call_parses_successful_response() -> None:
         )
 
     async with _client(httpx2.MockTransport(handler)) as client:
-        result = await soap_call(client, "http://host/Control", "urn:test", "GetVolume")
+        result = await soap_call(
+            client, "http://host/Control", "urn:test", action="GetVolume"
+        )
     assert result == {"CurrentVolume": "23"}
 
 
@@ -73,7 +75,7 @@ async def test_soap_call_raises_upnp_error_on_server_fault() -> None:
 
     async def run() -> None:
         async with _client(httpx2.MockTransport(handler)) as client:
-            await soap_call(client, "http://host/Control", "urn:test", "Play")
+            await soap_call(client, "http://host/Control", "urn:test", action="Play")
 
     with pytest.raises(UPnPError) as excinfo:
         await run()
@@ -96,7 +98,7 @@ async def test_soap_call_raises_network_error_when_fault_has_no_upnp_error() -> 
 
     async def run() -> None:
         async with _client(httpx2.MockTransport(handler)) as client:
-            await soap_call(client, "http://host/Control", "urn:test", "Play")
+            await soap_call(client, "http://host/Control", "urn:test", action="Play")
 
     with pytest.raises(NetworkError, match="500"):
         await run()
@@ -108,7 +110,7 @@ async def test_soap_call_raises_network_error_for_unparseable_server_error() -> 
 
     async def run() -> None:
         async with _client(httpx2.MockTransport(handler)) as client:
-            await soap_call(client, "http://host/Control", "urn:test", "Play")
+            await soap_call(client, "http://host/Control", "urn:test", action="Play")
 
     with pytest.raises(NetworkError, match="500"):
         await run()
@@ -120,7 +122,7 @@ async def test_soap_call_translates_network_timeout() -> None:
 
     async def run() -> None:
         async with _client(httpx2.MockTransport(handler)) as client:
-            await soap_call(client, "http://host/Control", "urn:test", "Play")
+            await soap_call(client, "http://host/Control", "urn:test", action="Play")
 
     with pytest.raises(NetworkError, match="timed out"):
         await run()
@@ -132,7 +134,7 @@ async def test_soap_call_translates_other_request_errors() -> None:
 
     async def run() -> None:
         async with _client(httpx2.MockTransport(handler)) as client:
-            await soap_call(client, "http://host/Control", "urn:test", "Play")
+            await soap_call(client, "http://host/Control", "urn:test", action="Play")
 
     with pytest.raises(NetworkError, match="failed"):
         await run()
@@ -143,7 +145,9 @@ async def test_soap_call_returns_empty_dict_for_non_ok_success_status() -> None:
         return httpx2.Response(204)
 
     async with _client(httpx2.MockTransport(handler)) as client:
-        result = await soap_call(client, "http://host/Control", "urn:test", "Play")
+        result = await soap_call(
+            client, "http://host/Control", "urn:test", action="Play"
+        )
     assert result == {}
 
 
@@ -161,7 +165,7 @@ async def test_soap_call_raises_network_error_when_upnp_error_has_no_details() -
 
     async def run() -> None:
         async with _client(httpx2.MockTransport(handler)) as client:
-            await soap_call(client, "http://host/Control", "urn:test", "Play")
+            await soap_call(client, "http://host/Control", "urn:test", action="Play")
 
     with pytest.raises(NetworkError, match="500"):
         await run()
@@ -173,4 +177,4 @@ async def test_soap_call_rejects_an_unparseable_response() -> None:
 
     async with _client(httpx2.MockTransport(handler)) as client:
         with pytest.raises(LocalAPIError, match="invalid SOAP response"):
-            await soap_call(client, "http://host/Control", "urn:test", "Play")
+            await soap_call(client, "http://host/Control", "urn:test", action="Play")

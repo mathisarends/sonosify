@@ -38,14 +38,8 @@ against an actual Sonos speaker, note that in the pull request description.
 
 Write asynchronous tests as `async def test_...`; `pytest-asyncio` runs them.
 Test through the public API and observable behavior. `smelt` rejects access to
-private names; where a test is about an internal boundary, keep the exception on
-the imported name and give it a reason:
-
-```python
-from sonosify.parsing import (
-    _local_name,  # smelt: ignore[TST002] -- shared parsing primitive
-)
-```
+`_` names; a test may import the internal modules it mirrors, such as
+`sonosify.clip.server`.
 
 ## Linting and formatting
 
@@ -73,27 +67,36 @@ uv run mypy
 
 [smelt](https://github.com/mathisarends/smelt) checks what ruff cannot see:
 layers and their allowed dependencies, third-party imports per layer, naming and
-visibility conventions, and test quality. The policy is `smelt.yml`; deviations
-from a rule's default are explained there.
+visibility conventions, and test quality. The policy is `smelt.yml`. It extends the
+house policy of the `house-policy` package, which is pinned to the same release as
+`smelt-cli`, and adds the layers of this library.
 
 ```powershell
-uv run smelt check                          # everything
-uv run smelt check --staged                 # what the pre-commit hook checks
-uv run smelt explain CPX009                 # why a rule exists and how to fix a finding
+uv run smelt check --strict-coverage --fail-on warning  # what CI checks
+uv run smelt check --staged                 # only what you are about to commit
+uv run smelt explain layout/definition-order  # why a rule exists and how to fix a finding
 uv run smelt context sonosify/clip --guide  # the rules for what you are editing
+uv run smelt config show --sources          # every rule and where it is set
 ```
 
-There is no debt baseline: every finding is fixed or suppressed on its line with
-a reason (`# smelt: ignore[CODE] -- reason`). Add new modules to a layer in
-`smelt.yml`; a module without one fails the check.
+There is no debt baseline: every finding is fixed. An exception needs a reason that
+states a fact about the code, either on the line
+(`# smelt: ignore[layout/definition-order] -- reason`) or, for a whole module, under
+`ignore` in `smelt.yml`. Add new modules to a layer in `smelt.yml`; a module without
+one fails the check.
+
+The policy forbids comments, and docstrings except on protocols, abstract classes,
+and Pydantic models, whose docstrings end up in their JSON schema. Say it with a name,
+a type, or a test. What a speaker does that no name can tell belongs in
+[`docs/design-notes.md`](docs/design-notes.md).
 
 The matching agent skill is checked in under `.agents/skills/smelt/`. It is
 generated, so update it together with the pinned `smelt-cli` version instead of
-editing it: `uv run smelt skill install`.
+editing it: `uv run smelt skill install --force`.
 
 ## Matching CI
 
-CI (`.github/workflows/ci.yaml`) runs on Python 3.13 and 3.14 and executes, in
+CI (`.github/workflows/ci.yml`) runs on Python 3.13 and 3.14 and executes, in
 order: `ruff check`, `ruff format --check`, `mypy`, `smelt check`, then `pytest`. On
 Windows and macOS it runs the tests only, because socket behavior differs there.
 Running the same commands locally before pushing will catch almost everything CI
@@ -103,7 +106,7 @@ would flag:
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
-uv run smelt check --fail-on warning
+uv run smelt check --strict-coverage --fail-on warning
 uv run pytest
 ```
 
@@ -148,9 +151,12 @@ workflow from `main` in GitHub Actions.
   `media.py` for hosted and streamed audio, `server.py` and `websocket.py` for I/O
 - `sonosify/events/` — event models, services, parsing, and subscriptions
 - `examples/` — small runnable scripts demonstrating the core API
+- `docs/design-notes.md` — why the code works around players the way it does
 - `tests/` — the test suite
 
-Internal modules and their helper functions use `_` names. Keep transport
+Names used only in their own module start with `_`. The supported public API is what
+`sonosify/__init__.py` exports; other names without `_` are shared between modules and
+may change. Keep transport
 response models with the other shared models instead of adding them to the
 client. Add protocol routes to the service catalog so paths and URNs stay
 paired.
@@ -161,7 +167,7 @@ paired.
 - Add or update tests for any behavior change.
 - Update `README.md` if you add, rename, or remove a public API symbol, and keep
   the exports of `sonosify/__init__.py` complete. A name is exported by importing
-  it under its own alias (`from .client import SonosClient as SonosClient`).
+  it under its own alias (`from .client import SpeakerClient as SpeakerClient`).
 - Record user-visible changes in `CHANGELOG.md` under `Unreleased`, with a
   migration note if they break callers.
 - Conventional, descriptive commit messages (e.g. `fix(client): ...`,
