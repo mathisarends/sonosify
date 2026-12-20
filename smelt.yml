@@ -1,14 +1,18 @@
-version: 2
+# yaml-language-server: $schema=https://raw.githubusercontent.com/mathisarends/smelt/v0.30.0/smelt.schema.json
+version: 4
+extends: [pkg:house_policy/base.yml]
 
 project:
   source_roots: [.]
   root_packages: [sonosify]
   test_roots: [tests]
   exclude:
-    - path: examples/**
-      reason: Stand-alone scripts, each written like code of another project.
+    examples/**: Stand-alone scripts, each written like code of another project.
 
 architecture:
+  default_third_party: deny
+  import_graph:
+    cycles: [modules]
   layers:
     # Protocol vocabulary, value objects and errors; no I/O against a player.
     core:
@@ -19,71 +23,79 @@ architecture:
         - sonosify.parsing
         - sonosify.playback
         - sonosify.protocol
-      third_party:
-        default: deny
-        allow: [pydantic]
+      third_party: {allow: [pydantic]}
     didl:
       modules: [sonosify.didl]
       may_depend_on: [core]
-      third_party:
-        default: deny
     soap:
       modules: [sonosify.soap]
       may_depend_on: [core]
-      third_party:
-        default: deny
-        allow: [httpx2]
+      third_party: {allow: [httpx2]}
     clip:
       modules: [sonosify.clip]
       may_depend_on: [core]
-      third_party:
-        default: deny
-        allow: [pydantic, websockets]
+      third_party: {allow: [pydantic, websockets]}
     events:
       modules: [sonosify.events]
       may_depend_on: [core, didl]
-      third_party:
-        default: deny
-        allow: [httpx2, pydantic]
+      third_party: {allow: [httpx2, pydantic]}
     # One player.
     client:
       modules: [sonosify.client]
       may_depend_on: [core, didl, soap, clip, events]
-      third_party:
-        default: deny
-        allow: [httpx2]
-    # Many players: finding them, their rooms and groups.
+      third_party: {allow: [httpx2]}
+    # Finding players and reading how they are grouped, without a client.
+    search:
+      modules: [sonosify.ssdp, sonosify.zone_groups]
+      may_depend_on: [core]
+      third_party: {allow: [pydantic]}
+    # Many players: their rooms and groups.
     household:
-      modules:
-        - sonosify.controller
-        - sonosify.discovery
-        - sonosify.topology
-        - sonosify.ssdp
-        - sonosify.zone_groups
-      may_depend_on: [core, events, client]
-      third_party:
-        default: deny
-        allow: [httpx2, pydantic]
+      modules: [sonosify.discovery, sonosify.topology]
+      may_depend_on: [core, client, search]
+      third_party: {allow: [httpx2]}
+    controller:
+      modules: [sonosify.controller]
+      may_depend_on: [core, events, client, household]
+      third_party: {allow: [httpx2]}
     facade:
       modules: [sonosify]
-      may_depend_on: [core, clip, events, client, household]
-      third_party:
-        default: deny
+      may_depend_on: [core, clip, events, client, household, controller]
+  importers:
+    websockets:
+      only: [sonosify.clip.websocket]
+      reason: One module owns the connection to the Control API.
+  packages:
+    # A facade holds supported names only; the client wires the modules beside it.
+    - match: sonosify.clip
+      public: [".", player]
+      min_imports_to_bundle: 2
+      min_importers_to_export: 2
+      test_access: mirrored
+    - match: sonosify.events
+      public: [".", subscription]
+      min_imports_to_bundle: 2
+      min_importers_to_export: 2
+      test_access: mirrored
 
 style:
-  str_enum_values: explicit
+  imports: {style: relative, max_relative_level: 1}
   future_annotations: when-needed
-  forbidden_class_affixes: [Base, Api]
-  # Symbols carry the `_`; a module is named after what it holds.
   private_modules: forbid
+  forbidden_names: [utils, util, helpers, helper, common, misc, shared, stuff]
+  forbidden_class_affixes: [Base, Api]
+  type_dispatch: {style: match, min_branches: 2}
+  dataclass_options: [frozen, slots]
+  str_enum_values: explicit
   # AGENTS.md forbids __all__, so `from .x import Y as Y` marks a re-export.
   reexports: alias
-  imports:
-    style: relative
-    max_relative_level: 2
-  # Module constants stay below the imports, where PEP 8 puts them.
-  ordering:
-    constants_exempt: true
+  module_logger_name: logger
+  ordering: {constants_first: true}
+  file_naming: {yaml_extension: yml}
+  errors: {base: sonosify.errors.SonosifyError}
+  docstring_readers:
+    value: [pydantic.BaseModel]
+    reason: Pydantic publishes a model's docstring as its JSON schema description.
 
 tests:
   layout: mirror
@@ -92,67 +104,132 @@ tests:
     - tests/examples/**
 
 rules:
-  architecture/layer-boundary: error
-  architecture/forbidden-third-party-import: error
+  api/deep-reexport: error
+  api/excess-package-import-paths: error
+  api/foreign-reexport: error
+  api/misplaced-dunder-all: error
+  api/missing-facade-export: error
+  api/prefer-facade-import: error
+  api/reexport-convention: error
+  api/reexport-only-module: error
   architecture/import-cycle: error
+  architecture/unclassified-module: error
   architecture/uncovered-source: error
-  architecture/shared-imports-feature: error
-
-  imports/forbidden-import-style: error
-  imports/prefer-package-import: warning
-
-  layout/forbidden-private-module: error
-  layout/definition-order: error
-  layout/misplaced-module-logger: warning
-
-  visibility/internal-public-member: warning
-  visibility/internal-public-module-symbol: warning
-  visibility/misplaced-dunder-all: error
-  visibility/internal-public-attribute: warning
-  # AGENTS.md requires `_` on every symbol outside the supported API, including
-  # helpers shared between modules, which is what this rule reports.
-  visibility/foreign-private-access: off
-  visibility/excess-private-definitions: warning
-  visibility/reexport-convention: warning
-  visibility/test-only-public-function: warning
-  visibility/test-only-public-attribute: warning
-  visibility/deep-package-reexport: warning
-  visibility/foreign-package-reexport: warning
-
-  modeling/forbidden-class-affix: error
-  modeling/prefer-str-enum-discriminator: warning
-  modeling/str-enum-value-convention: warning
-  modeling/dataclass-field-mutation: warning
-  modeling/implicit-duration-unit: warning
-  modeling/mutable-field-in-frozen-dataclass: warning
-  modeling/prefer-error-name: error
-
-  typing/forbidden-future-annotations: error
-  typing/redundant-future-annotations: warning
-  typing/implicit-optional-default: warning
-  typing/deprecated-async-contextmanager-return: warning
-
-  complexity/excess-attribute-depth: warning
-  complexity/inline-call-argument: warning
-  complexity/excess-positional-parameters: warning
-  complexity/duplicate-function: warning
-  complexity/duplicate-parameter-group: warning
-
+  architecture/unknown-layer: error
+  complexity/duplicate-function: error
+  complexity/duplicate-parameter-group: error
+  complexity/excess-attribute-depth: error
+  complexity/excess-boolean-nesting: error
+  complexity/excess-boolean-terms: error
+  complexity/excess-comprehension-steps: {severity: error, max: 1}
+  complexity/excess-constructor-decisions: {severity: error, max: 2}
+  complexity/excess-constructor-parameters: error
+  complexity/excess-module-imports: {severity: error, max: 10}
+  complexity/excess-positional-parameters: {severity: error, max: 3}
+  complexity/excess-private-definitions: {severity: error, max: 12}
+  complexity/forbidden-generator-unpacking: error
+  complexity/forbidden-nested-conditional: error
+  complexity/inline-call-argument: error
+  complexity/inline-constructor-receiver: error
+  complexity/repeated-numeric-factor: error
+  complexity/unused-definition: error
+  docs/excess-instruction-words: {severity: error, max: 200}
   idioms/bundled-instance-assignment: error
-  idioms/missing-broad-except-reason: warning
-  idioms/duplicate-narrowing-assert: warning
-
+  idioms/conditional-dict-unpacking: error
+  idioms/duplicate-narrowing-assert: error
+  idioms/fallback-on-falsy-value: error
+  idioms/inline-dict-lookup: error
+  idioms/loop-invariant-collection: error
+  idioms/prefer-callable-instance: error
+  idioms/prefer-explicit-else: error
+  idioms/prefer-match-type-dispatch: error
+  idioms/redundant-getattr: error
+  idioms/redundant-name-alias: error
+  layout/callee-before-caller: error
+  layout/definition-order: error
+  layout/misplaced-module-logger: error
+  layout/misplaced-private-constant: error
+  layout/misplaced-static-helper: error
+  layout/missing-interface-docstring: error
+  layout/redundant-comment: error
+  layout/redundant-module-name: error
+  meta/missing-rule-policy: error
+  meta/missing-suppression-reason: error
+  meta/missing-tool-suppression-reason: error
+  meta/resolved-debt: error
+  meta/uncovered-package-facade: error
+  meta/unused-allowance: error
+  meta/unused-suppression: error
+  modeling/anonymous-dict-return: error
+  modeling/anonymous-tuple-record: error
+  modeling/dataclass-field-mutation: error
+  modeling/duplicate-class-name: error
+  modeling/excess-literal-key-lookups: error
+  modeling/forbidden-class-affix: error
+  modeling/implicit-duration-unit: error
+  modeling/missing-dataclass-option: error
+  modeling/mutable-field-in-frozen-dataclass: error
+  modeling/parallel-mapping-fields: error
+  modeling/parallel-record-fields: error
+  modeling/prefer-domain-exception: error
+  modeling/prefer-error-name: error
+  modeling/prefer-str-enum-alias: error
+  modeling/prefer-str-enum-discriminator: error
+  modeling/prefer-str-enum-dispatch: error
+  modeling/redundant-str-enum-value: error
+  modeling/str-enum-value-convention: error
+  pydantic/forbidden-settings-default: error
+  pydantic/prefer-model: error
+  pydantic/prefer-secret-type: error
+  tests/bundled-exception-cases: error
+  tests/duplicate-test-double: error
+  tests/echoed-expectation: error
+  tests/elapsed-time-assertion: error
+  tests/excess-patches: {severity: error, max: 2}
+  tests/fixture-shadowing: error
+  tests/independent-case-loop: {severity: error, exception_loops: true}
+  tests/inline-cleanup: error
   tests/misplaced-test: error
+  tests/missing-await-assertion: error
+  tests/missing-case-id: {severity: error, max_string_length: 100}
+  tests/missing-mock-spec: error
+  tests/missing-outcome-check: error
+  tests/missing-skip-reason: error
+  tests/nondeterministic-data: error
+  tests/opaque-assertion: error
+  tests/parameter-dependent-branch: {severity: error, expected_values: true}
   tests/private-access: error
+  tests/real-time-wait: error
+  tests/redundant-parametrization: error
   tests/string-patch-target: error
-  tests/excess-patches: { severity: error, max: 5 }
-  tests/missing-outcome-check: warning
-  tests/vacuous-assertion: warning
-  tests/unbounded-wait: warning
-  tests/missing-await-assertion: warning
-  tests/missing-skip-reason: warning
-  tests/duplicate-test-double: warning
-  tests/missing-mock-spec: warning
-  tests/duplicate-fixture-name: warning
+  tests/stubbed-subject: error
+  tests/unbounded-wait: {severity: error, polling_loops: true}
+  tests/vacuous-assertion: error
+  typing/deprecated-async-contextmanager-return: error
+  typing/duplicate-literal-type: error
+  typing/implicit-keyword-contract: error
+  typing/literal-duplicates-enum: error
+  typing/prefer-inline-type-parameters: error
+  typing/prefer-named-mapping-key: error
+  typing/prefer-narrow-string-parameter: error
+  typing/prefer-unquoted-annotations: error
+  typing/redundant-future-annotations: error
+  typing/untyped-dict-field: error
+  typing/untyped-dict-return: error
+  visibility/foreign-private-access: error
+  visibility/prefer-private-symbol: error
+  visibility/redundant-private-delegate: error
 
-  meta/missing-tool-suppression-reason: warning
+ignore:
+  - rule: layout/file-name-convention
+    paths: [.pre-commit-config.yaml]
+    reason: pre-commit only looks for this exact file name.
+  - rule: typing/untyped-dict-return
+    modules: [sonosify.errors]
+    reason: LocalAPIError.response is the reply as the player sent it; its keys depend on command and firmware.
+  - rule: typing/untyped-dict-return
+    modules: [sonosify.clip.websocket]
+    reason: Owns the wire format; the fields of a reply depend on the command and firmware.
+  - rule: api/excess-package-import-paths
+    modules: [sonosify.client]
+    reason: The facades export what consumers use; AudioClipPlayer and EventSubscription are wired by the client alone.
