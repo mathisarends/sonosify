@@ -1,6 +1,6 @@
 # 🔊 sonosify
 
-![CI](https://github.com/mathisarends/sonosify/actions/workflows/ci.yaml/badge.svg)
+![CI](https://github.com/mathisarends/sonosify/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/python-3.13%20%7C%203.14-blue)
 ![PyPI](https://img.shields.io/pypi/v/sonosify)
 ![License](https://img.shields.io/badge/license-MIT-informational)

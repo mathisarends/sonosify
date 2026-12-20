@@ -93,7 +93,7 @@ editing it: `uv run smelt skill install`.
 
 ## Matching CI
 
-CI (`.github/workflows/ci.yaml`) runs on Python 3.13 and 3.14 and executes, in
+CI (`.github/workflows/ci.yml`) runs on Python 3.13 and 3.14 and executes, in
 order: `ruff check`, `ruff format --check`, `mypy`, `smelt check`, then `pytest`. On
 Windows and macOS it runs the tests only, because socket behavior differs there.
 Running the same commands locally before pushing will catch almost everything CI
