@@ -124,6 +124,10 @@ API, and every break is listed here with its migration.
   distribution no longer contains the banner image.
 - The reasons behind the workarounds for Sonos players moved from source comments to
   `docs/design-notes.md`, and usage notes from docstrings to the README.
+- Development uses Smelt 0.31.0 and its house policy. `smelt.yml` keeps only what the
+  project adds, and the README, CONTRIBUTING.md, and `docs/` have word budgets and a
+  paragraph limit. Module names may have at most two parts, and modules imported
+  together may not share a filename prefix.
 
 ## 0.6.0 - 2026-11-29
 
