@@ -51,11 +51,11 @@ dev = [
     # Only the scripts in examples/ read their configuration from the environment.
     "pydantic-settings>=2.14.2",
     "ruff>=0.14.0",
-    "smelt-cli==0.30.0",
+    "smelt-cli==0.31.0",
 ]
 
 [tool.uv.sources]
-house-policy = { git = "https://github.com/mathisarends/smelt", tag = "v0.30.0", subdirectory = "policies" }
+house-policy = { git = "https://github.com/mathisarends/smelt", tag = "v0.31.0", subdirectory = "policies" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
