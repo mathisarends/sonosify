@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import override
+from typing import Self, override
 
 from pydantic import BaseModel, ConfigDict
 
@@ -61,9 +61,7 @@ class LocalAPIError(SonosifyError):
         super().__init__(message)
 
     @classmethod
-    def from_response(
-        cls, header: dict[str, object], body: dict[str, object]
-    ) -> LocalAPIError:
+    def from_response(cls, header: dict[str, object], body: dict[str, object]) -> Self:
         response = {**header, **body}
         error_code = str(response.get("errorCode", ""))
         message = "local Sonos command failed"

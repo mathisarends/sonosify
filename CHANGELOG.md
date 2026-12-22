@@ -122,6 +122,8 @@ API, and every break is listed here with its migration.
 
 - The package metadata links to the repository, changelog, and issues. The source
   distribution no longer contains the banner image.
+- `LocalAPIError.from_response()` is annotated with `Self`, so a subclass gets
+  its own type.
 - The reasons behind the workarounds for Sonos players moved from source comments to
   `docs/design-notes.md`, and usage notes from docstrings to the README.
 - Development uses Smelt 0.32.0 and its house policy. `smelt.yml` keeps only what the
