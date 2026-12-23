@@ -145,9 +145,10 @@ API, and every break is listed here with its migration.
   its own type.
 - The reasons behind the workarounds for Sonos players moved from source comments to
   `docs/design-notes.md`, and usage notes from docstrings to the README.
-- Development uses Smelt 0.34.0 and its house policy. `smelt.yml` keeps only what the
-  project adds, and the README, CONTRIBUTING.md, and `docs/` have word budgets and a
-  paragraph limit. Module names may have at most two parts, and modules imported
+- Development uses Smelt 0.34.0 and its house policy, with copies of the shared Smelt
+  and Ruff settings in the repository. `smelt.yml` keeps only what the project
+  adds, and the README, CONTRIBUTING.md, and `docs/` have word budgets and a paragraph
+  limit. Module names may have at most two parts, and modules imported
   together may not share a filename prefix. Duplicate `StrEnum` classes, repeated
   `Annotated` parameter types, mutually exclusive boolean parameters, and mutable
   fields on frozen Pydantic models are errors, as are test modules that import each

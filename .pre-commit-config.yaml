@@ -42,7 +42,7 @@ repos:
 
       - id: smelt
         name: smelt
-        entry: uv run --locked smelt check --staged --strict-coverage --fail-on warning
+        entry: uv run --locked smelt check --staged --fail-on warning
         language: system
         pass_filenames: false
-        files: (\.py|^smelt\.yml|^pyproject\.toml|^AGENTS\.md)$
+        files: (\.py|^smelt\.(base\.)?yml|^pyproject\.toml|^AGENTS\.md)$
