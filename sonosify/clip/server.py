@@ -1,9 +1,10 @@
+import functools
 import logging
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
-from typing import NamedTuple, override
+from typing import Any, NamedTuple, override
 
 from .media import HostedAudio, StreamedAudio
 from .models import ClipContentType
@@ -27,11 +28,94 @@ class _LocalHTTPServer(ThreadingHTTPServer):
         self.server_port = port
 
 
+class _ClipRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+
+    def __init__(
+        self,
+        *connection: Any,
+        clips: dict[str, HostedAudio | StreamedAudio],
+        lock: threading.Lock,
+    ) -> None:
+        self._clips = clips
+        self._lock = lock
+        super().__init__(*connection)
+
+    def do_HEAD(self) -> None:
+        clip = self._lookup()
+        if clip is None:
+            self.send_error(404)
+        elif isinstance(clip, HostedAudio):
+            self._send_headers(clip, _content_length(clip))
+        else:
+            self._send_headers(clip)
+
+    def do_GET(self) -> None:
+        clip = self._lookup()
+        if clip is None:
+            self.send_error(404)
+        elif isinstance(clip, HostedAudio):
+            self._serve(clip)
+        elif clip.claim():
+            self._stream(clip)
+        else:
+            self.send_error(409, "audio stream already requested")
+
+    def log_message(self, format: str, *args: object) -> None:
+        logger.debug("Sonos HTTP %s - %s", self.address_string(), format % args)
+
+    def _token(self) -> str:
+        return self.path.lstrip("/")
+
+    def _lookup(self) -> HostedAudio | StreamedAudio | None:
+        with self._lock:
+            return self._clips.get(self._token())
+
+    def _send_headers(
+        self, clip: HostedAudio | StreamedAudio, *framing: _Header
+    ) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", clip.content_type)
+        for header in framing:
+            self.send_header(header.name, header.value)
+        self.send_header("Accept-Ranges", "none")
+        self.end_headers()
+
+    def _serve(self, hosted: HostedAudio) -> None:
+        self._send_headers(hosted, _content_length(hosted))
+        try:
+            self.wfile.write(hosted.audio)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        hosted.mark_fetched_threadsafe()
+        with self._lock:
+            self._clips.pop(self._token(), None)
+
+    def _stream(self, streamed: StreamedAudio) -> None:
+        self._send_headers(streamed, _Header("Transfer-Encoding", "chunked"))
+        streamed.mark_requested_threadsafe()
+        try:
+            for chunk in streamed.iter_chunks():
+                size = f"{len(chunk):X}\r\n".encode("ascii")
+                self.wfile.write(size + chunk + b"\r\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            streamed.mark_disconnected_threadsafe()
+        finally:
+            if streamed.closed:
+                self.close_connection = True
+
+
 class AudioClipServer:
     def __init__(self, host: str = "0.0.0.0", port: int = 0) -> None:
         self._clips: dict[str, HostedAudio | StreamedAudio] = {}
         self._lock = threading.Lock()
-        self._server = _LocalHTTPServer((host, port), self._build_handler())
+        handler = functools.partial(
+            _ClipRequestHandler, clips=self._clips, lock=self._lock
+        )
+        self._server = _LocalHTTPServer((host, port), handler)
         self._thread = threading.Thread(
             target=self._server.serve_forever,
             name="sonosify-audio-clip-http",
@@ -67,81 +151,6 @@ class AudioClipServer:
         self._thread.join()
         with self._lock:
             self._clips.clear()
-
-    def _build_handler(self) -> type[BaseHTTPRequestHandler]:
-        clips = self._clips
-        lock = self._lock
-
-        class _Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-            disable_nagle_algorithm = True
-
-            def do_HEAD(self) -> None:
-                clip = self._lookup()
-                if clip is None:
-                    self.send_error(404)
-                elif isinstance(clip, HostedAudio):
-                    self._send_headers(clip, _content_length(clip))
-                else:
-                    self._send_headers(clip)
-
-            def do_GET(self) -> None:
-                clip = self._lookup()
-                if clip is None:
-                    self.send_error(404)
-                elif isinstance(clip, HostedAudio):
-                    self._serve(clip)
-                elif clip.claim():
-                    self._stream(clip)
-                else:
-                    self.send_error(409, "audio stream already requested")
-
-            def log_message(self, format: str, *args: object) -> None:
-                logger.debug("Sonos HTTP %s - %s", self.address_string(), format % args)
-
-            def _token(self) -> str:
-                return self.path.lstrip("/")
-
-            def _lookup(self) -> HostedAudio | StreamedAudio | None:
-                with lock:
-                    return clips.get(self._token())
-
-            def _send_headers(
-                self, clip: HostedAudio | StreamedAudio, *framing: _Header
-            ) -> None:
-                self.send_response(200)
-                self.send_header("Content-Type", clip.content_type)
-                for header in framing:
-                    self.send_header(header.name, header.value)
-                self.send_header("Accept-Ranges", "none")
-                self.end_headers()
-
-            def _serve(self, hosted: HostedAudio) -> None:
-                self._send_headers(hosted, _content_length(hosted))
-                try:
-                    self.wfile.write(hosted.audio)
-                    self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
-                    return
-                hosted.mark_fetched_threadsafe()
-                with lock:
-                    clips.pop(self._token(), None)
-
-            def _stream(self, streamed: StreamedAudio) -> None:
-                self._send_headers(streamed, _Header("Transfer-Encoding", "chunked"))
-                streamed.mark_requested_threadsafe()
-                try:
-                    for chunk in streamed.iter_chunks():
-                        size = f"{len(chunk):X}\r\n".encode("ascii")
-                        self.wfile.write(size + chunk + b"\r\n")
-                        self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
-                    streamed.mark_disconnected_threadsafe()
-                finally:
-                    if streamed.closed:
-                        self.close_connection = True
-
-        return _Handler
 
 
 def _content_length(clip: HostedAudio) -> _Header:

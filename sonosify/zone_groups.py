@@ -33,7 +33,7 @@ class _ZoneGroupMemberAttributes(BaseModel):
     uid: str = Field(alias="UUID", min_length=1)
     location: str = Field(alias="Location", min_length=1)
     zone_name: str = Field("", alias="ZoneName")
-    invisible: bool = Field(False, alias="Invisible")
+    invisible: bool = Field(default=False, alias="Invisible")
 
 
 def parse_household(state: str, known: dict[str, SpeakerInfo]) -> Household | None:

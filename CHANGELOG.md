@@ -67,6 +67,17 @@ API, and every break is listed here with its migration.
   change of the passed dictionary does not reach the error.
 - `SonosEvent.values` is annotated as `Mapping[str, str]`, because events are frozen. A
   type checker rejects writes to it; copy it with `dict(event.values)` to change it.
+- `set_mute()`, `set_shuffle()`, and `set_crossfade()` take their flag by keyword only.
+
+  ```python
+  # before
+  await speaker.set_mute(True)
+  await speaker.set_shuffle(False)
+  # after
+  await speaker.set_mute(muted=True)
+  await speaker.set_shuffle(enabled=False)
+  ```
+
 - `PlaybackState.state` is a `TransportState`, or `None` instead of `""` when the
   player reports an unknown state. Comparisons with strings such as `"PLAYING"` keep
   working; replace checks for `""` with `is None`.

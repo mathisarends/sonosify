@@ -77,7 +77,7 @@ def _parse_response(raw: str | bytes) -> dict[str, str]:
     if body is None or not list(body):
         return {}
 
-    response = list(body)[0]
+    response = next(iter(body))
     return {
         local_name(child.tag): "".join(child.itertext()) for child in list(response)
     }

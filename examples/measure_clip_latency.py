@@ -19,11 +19,39 @@ from time import perf_counter
 
 from sonosify import (
     AudioClipOptions,
+    AudioClipStream,
     ClipPriority,
     ClipType,
     SpeakerClient,
     streaming_wav_header,
 )
+
+
+def _sine_pcm(sample_rate: int, channels: int, duration: float) -> bytes:
+    samples = (
+        int(4500 * math.sin(2 * math.pi * 440 * frame / sample_rate))
+        for frame in range(round(sample_rate * duration))
+        for _ in range(channels)
+    )
+    return b"".join(struct.pack("<h", sample) for sample in samples)
+
+
+async def _deliver_in_real_time(
+    stream: AudioClipStream, pcm: bytes, *, chunk_bytes: int, bytes_per_second: int
+) -> tuple[float, list[float]]:
+    # Model generation may overlap stream setup; don't count it as library delay.
+    origin = perf_counter() + 0.2
+    first_write = math.inf
+    write_times = []
+    for offset in range(0, len(pcm), chunk_bytes):
+        delay = origin + offset / bytes_per_second - perf_counter()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        before = perf_counter()
+        first_write = min(first_write, before)
+        await stream.write(pcm[offset : offset + chunk_bytes])
+        write_times.append((perf_counter() - before) * 1000)
+    return first_write, write_times
 
 
 async def _measure(
@@ -37,12 +65,7 @@ async def _measure(
     chunk_ms: int,
     volume: int,
 ) -> dict[str, object]:
-    samples = (
-        int(4500 * math.sin(2 * math.pi * 440 * frame / sample_rate))
-        for frame in range(round(sample_rate * duration))
-        for _ in range(channels)
-    )
-    pcm = b"".join(struct.pack("<h", sample) for sample in samples)
+    pcm = _sine_pcm(sample_rate, channels, duration)
     chunk_bytes = max(1, round(sample_rate * chunk_ms / 1000)) * channels * 2
     states: dict[str, dict[str, float]] = {}
     websocket = client._websocket
@@ -81,25 +104,16 @@ async def _measure(
 
         fetched = asyncio.create_task(record_fetch())
         await stream.write(streaming_wav_header(sample_rate, channels))
-        # Model generation may overlap stream setup; don't count it as library delay.
-        origin = perf_counter() + 0.2
-        first_pcm = None
-        write_times = []
-        for offset in range(0, len(pcm), chunk_bytes):
-            deadline = origin + offset / (sample_rate * channels * 2)
-            delay = deadline - perf_counter()
-            if delay > 0:
-                await asyncio.sleep(delay)
-            if first_pcm is None:
-                first_pcm = perf_counter()
-            before = perf_counter()
-            await stream.write(pcm[offset : offset + chunk_bytes])
-            write_times.append((perf_counter() - before) * 1000)
+        first_pcm, write_times = await _deliver_in_real_time(
+            stream,
+            pcm,
+            chunk_bytes=chunk_bytes,
+            bytes_per_second=sample_rate * channels * 2,
+        )
         await stream.end()
         fetched_at = await fetched
         result = await stream.wait_until_finished(timeout_seconds=duration + 10)
         active = states.get(stream.id, {}).get("ACTIVE")
-        assert first_pcm is not None
         return {
             "sample_rate": sample_rate,
             "channels": channels,

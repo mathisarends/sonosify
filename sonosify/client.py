@@ -344,17 +344,17 @@ class SpeakerClient:
     async def seek(self, position: str) -> None:
         await self._av_transport("Seek", {"Unit": "REL_TIME", "Target": position})
 
-    async def set_shuffle(self, enabled: bool) -> PlayMode:
+    async def set_shuffle(self, *, enabled: bool) -> PlayMode:
         current = await self.get_play_mode()
         repeat = repeat_from_play_mode(current)
-        mode = play_mode_for(enabled, repeat)
+        mode = play_mode_for(repeat, shuffle=enabled)
         await self.set_play_mode(mode)
         return mode
 
     async def set_repeat(self, repeat: RepeatMode | str) -> PlayMode:
         repeat = RepeatMode(repeat)
         current = await self.get_play_mode()
-        mode = play_mode_for(current.startswith("SHUFFLE"), repeat)
+        mode = play_mode_for(repeat, shuffle=current.startswith("SHUFFLE"))
         await self.set_play_mode(mode)
         return mode
 
@@ -374,7 +374,7 @@ class SpeakerClient:
         result = await self._av_transport("GetCrossfadeMode")
         return result.get("CrossfadeMode") == "1"
 
-    async def set_crossfade(self, enabled: bool) -> None:
+    async def set_crossfade(self, *, enabled: bool) -> None:
         await self._av_transport(
             "SetCrossfadeMode", {"CrossfadeMode": "1" if enabled else "0"}
         )
@@ -418,14 +418,14 @@ class SpeakerClient:
 
     async def toggle_mute(self) -> bool:
         muted = not await self.get_mute()
-        await self.set_mute(muted)
+        await self.set_mute(muted=muted)
         return muted
 
     async def get_mute(self) -> bool:
         result = await self._rendering("GetMute", {"Channel": "Master"})
         return result.get("CurrentMute") == "1"
 
-    async def set_mute(self, muted: bool) -> None:
+    async def set_mute(self, *, muted: bool) -> None:
         await self._rendering(
             "SetMute", {"Channel": "Master", "DesiredMute": "1" if muted else "0"}
         )

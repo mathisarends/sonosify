@@ -38,7 +38,7 @@ def _content_type(path: Path) -> ClipContentType:
 
 async def main(path: Path, volume: int | None) -> None:
     settings = _Settings()
-    audio = path.read_bytes()
+    audio = await asyncio.to_thread(path.read_bytes)
 
     async with SpeakerClient(settings.sonos_ip_address) as speaker:
         handle = await speaker.play_audio_clip_data(
