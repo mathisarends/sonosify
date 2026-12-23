@@ -7,7 +7,12 @@ from urllib.parse import urlparse
 
 from pydantic import ValidationError
 
-from sonosify.errors import InvalidArgumentError, LifecycleError, LocalAPIError
+from sonosify.errors import (
+    InvalidArgumentError,
+    LifecycleError,
+    LocalAPIError,
+    SonosifyError,
+)
 from sonosify.network import local_ip_for
 from sonosify.protocol import ControlCommand, ControlNamespace, duck_options
 
@@ -101,7 +106,7 @@ class AudioClipPlayer:
                     stream, chunks, header=header, frame_size=frame_size
                 )
             except BaseException:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(SonosifyError):
                     await stream.abort()
                 raise
             finally:

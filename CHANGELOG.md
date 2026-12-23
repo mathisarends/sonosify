@@ -112,6 +112,9 @@ API, and every break is listed here with its migration.
 - `adjust_group_volume()` adjusts the volume in one step on the player, so concurrent
   adjustments no longer overwrite each other.
 
+- `play_pcm()` no longer hides unexpected errors while it cancels a failed clip. Only a
+  `SonosifyError` of the cancellation gives way to the error of the audio producer.
+
 ### Added
 
 - `SpeakerClient.room_name`, the room name from discovery, without a request.

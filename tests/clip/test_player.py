@@ -17,6 +17,7 @@ from sonosify import (
     ClipStatus,
     InvalidArgumentError,
     LifecycleError,
+    NetworkError,
     SpeakerClient,
     streaming_wav_header,
 )
@@ -292,7 +293,7 @@ async def test_play_pcm_validates_before_opening_stream(
 async def test_play_pcm_preserves_producer_error_if_abort_fails(
     stream: _Stream,
 ) -> None:
-    stream.abort_error = RuntimeError("player unreachable")
+    stream.abort_error = NetworkError("player unreachable")
 
     async with SpeakerClient("192.0.2.1", uid="RINCON_1") as client:
         with pytest.raises(LookupError, match="producer failed"):
@@ -303,6 +304,25 @@ async def test_play_pcm_preserves_producer_error_if_abort_fails(
                 local_host="127.0.0.1",
             )
 
+    assert stream.closed
+
+
+@pytest.mark.usefixtures("stream_factory")
+async def test_play_pcm_reports_an_unexpected_abort_error_with_the_producer_error(
+    stream: _Stream,
+) -> None:
+    stream.abort_error = AttributeError("misspelled")
+
+    async with SpeakerClient("192.0.2.1", uid="RINCON_1") as client:
+        with pytest.raises(AttributeError, match="misspelled") as excinfo:
+            await client.play_pcm(
+                _failing_producer(),
+                options=_OPTIONS,
+                sample_rate=24_000,
+                local_host="127.0.0.1",
+            )
+
+    assert isinstance(excinfo.value.__context__, LookupError)
     assert stream.closed
 
 
