@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from typing import Annotated, ClassVar, Literal, NamedTuple
 
 from pydantic import (
@@ -20,7 +21,7 @@ from .fields import (
 )
 from .services import EventService
 
-type RawEventValues = dict[str, str]
+type RawEventValues = Mapping[str, str]
 type _Number = Annotated[int | None, BeforeValidator(number_or_none)]
 type _Flag = Annotated[bool | None, BeforeValidator(flag_or_none)]
 type _CSV = Annotated[tuple[str, ...], BeforeValidator(split_csv)]

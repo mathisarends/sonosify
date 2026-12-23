@@ -27,7 +27,7 @@ def parse_notify_event(
 
 
 def _property_values(raw: str | bytes) -> RawEventValues:
-    values: RawEventValues = {}
+    values: dict[str, str] = {}
     for property_element in ElementTree.fromstring(raw).iter():
         if local_name(property_element.tag) != "property":
             continue
@@ -44,7 +44,7 @@ def _property_values(raw: str | bytes) -> RawEventValues:
 def _parse_last_change(raw: str) -> RawEventValues:
     if not raw:
         return {}
-    values: RawEventValues = {}
+    values: dict[str, str] = {}
     for element in ElementTree.fromstring(raw).iter():
         name = local_name(element.tag)
         value = element.attrib.get("val")
