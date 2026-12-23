@@ -467,6 +467,7 @@ class _Players:
         self.office_name = "Office"
         self.failure: Exception | None = None
         self.read: asyncio.Event | None = None
+        self.reading_topology = asyncio.Event()
         self.calls: list[tuple[str, str]] = []
 
     @property
@@ -480,6 +481,7 @@ class _Players:
         self.calls.append((httpx2.URL(endpoint).host, action))
         if action != "GetZoneGroupState":
             return {}
+        self.reading_topology.set()
         if self.read is not None:
             await self.read.wait()
         if self.failure is not None:
@@ -630,8 +632,7 @@ async def test_group_change_during_a_topology_read_expires_its_result(
         players.read = asyncio.Event()
         async with asyncio.timeout(1):
             pending = asyncio.create_task(office.play())
-            while not players.topology_reads:
-                await asyncio.sleep(0)
+            await players.reading_topology.wait()
             await office.unjoin()
             players.read.set()
             await pending
@@ -649,8 +650,7 @@ async def test_discovery_supersedes_an_inflight_topology_read(
         players.read = asyncio.Event()
         async with asyncio.timeout(2):
             pending = asyncio.create_task(office.pause())
-            while not players.topology_reads:
-                await asyncio.sleep(0)
+            await players.reading_topology.wait()
             standalone = players.office.model_copy(update={"coordinator_uid": "o"})
             discovered = SonosSystem((players.kitchen, standalone), ())
 

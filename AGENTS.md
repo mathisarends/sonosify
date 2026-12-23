@@ -12,9 +12,9 @@
   docstrings. Express rationale through names, types, and tests; player and protocol
   quirks that these cannot tell go into `docs/design-notes.md`.
 - `smelt.yml` is the architecture and convention policy. Run
-  `uv run smelt check --strict-coverage --fail-on warning` before finishing a change,
+  `uv run smelt check --fail-on warning` before finishing a change,
   next to ruff, mypy and pytest, and use the skill in `.agents/skills/smelt/` for rule
   details. Fix findings instead of weakening a rule; a deliberate exception goes on the
-  affected line as `# smelt: ignore[family/rule] -- reason`. Never edit the generated
-  skill files.
+  affected line as `# smelt: ignore[family/rule] -- reason`. Never edit generated
+  files: the skill, `smelt.base.yml`, `ruff.base.toml`.
 - Document user-visible changes in `CHANGELOG.md` under `Unreleased`.

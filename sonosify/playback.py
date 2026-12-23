@@ -9,7 +9,7 @@ def repeat_from_play_mode(mode: PlayMode) -> RepeatMode:
     return RepeatMode.OFF
 
 
-def play_mode_for(shuffle: bool, repeat: RepeatMode) -> PlayMode:
+def play_mode_for(repeat: RepeatMode, *, shuffle: bool) -> PlayMode:
     if shuffle:
         return {
             RepeatMode.OFF: PlayMode.SHUFFLE_NOREPEAT,

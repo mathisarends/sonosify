@@ -62,6 +62,22 @@ API, and every break is listed here with its migration.
   await soap_call(http, url, urn, action="Play", args={"Speed": "1"})
   ```
 
+- `LocalAPIError(response=)` and `soap_call(args=)` in `sonosify.soap` no longer accept
+  `None`. Omit the argument instead. `LocalAPIError` copies the response, so a later
+  change of the passed dictionary does not reach the error.
+- `SonosEvent.values` is annotated as `Mapping[str, str]`, because events are frozen. A
+  type checker rejects writes to it; copy it with `dict(event.values)` to change it.
+- `set_mute()`, `set_shuffle()`, and `set_crossfade()` take their flag by keyword only.
+
+  ```python
+  # before
+  await speaker.set_mute(True)
+  await speaker.set_shuffle(False)
+  # after
+  await speaker.set_mute(muted=True)
+  await speaker.set_shuffle(enabled=False)
+  ```
+
 - `PlaybackState.state` is a `TransportState`, or `None` instead of `""` when the
   player reports an unknown state. Comparisons with strings such as `"PLAYING"` keep
   working; replace checks for `""` with `is None`.
@@ -112,6 +128,9 @@ API, and every break is listed here with its migration.
 - `adjust_group_volume()` adjusts the volume in one step on the player, so concurrent
   adjustments no longer overwrite each other.
 
+- `play_pcm()` no longer hides unexpected errors while it cancels a failed clip. Only a
+  `SonosifyError` of the cancellation gives way to the error of the audio producer.
+
 ### Added
 
 - `SpeakerClient.room_name`, the room name from discovery, without a request.
@@ -126,9 +145,10 @@ API, and every break is listed here with its migration.
   its own type.
 - The reasons behind the workarounds for Sonos players moved from source comments to
   `docs/design-notes.md`, and usage notes from docstrings to the README.
-- Development uses Smelt 0.33.0 and its house policy. `smelt.yml` keeps only what the
-  project adds, and the README, CONTRIBUTING.md, and `docs/` have word budgets and a
-  paragraph limit. Module names may have at most two parts, and modules imported
+- Development uses Smelt 0.34.0 and its house policy, with copies of the shared Smelt
+  and Ruff settings in the repository. `smelt.yml` keeps only what the project
+  adds, and the README, CONTRIBUTING.md, and `docs/` have word budgets and a paragraph
+  limit. Module names may have at most two parts, and modules imported
   together may not share a filename prefix. Duplicate `StrEnum` classes, repeated
   `Annotated` parameter types, mutually exclusive boolean parameters, and mutable
   fields on frozen Pydantic models are errors, as are test modules that import each

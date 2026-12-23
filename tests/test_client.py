@@ -494,7 +494,7 @@ async def test_shuffle_and_repeat_preserve_each_other(recorder: _RecordingSoap) 
     recorder._responses["GetTransportSettings"] = {"PlayMode": "REPEAT_ONE"}
     client = SpeakerClient("192.168.1.10")
 
-    assert await client.set_shuffle(True) == "SHUFFLE_REPEAT_ONE"
+    assert await client.set_shuffle(enabled=True) == "SHUFFLE_REPEAT_ONE"
 
     recorder._responses["GetTransportSettings"] = {"PlayMode": "SHUFFLE"}
     assert await client.set_repeat("off") == "SHUFFLE_NOREPEAT"
@@ -528,7 +528,7 @@ async def test_set_shuffle_maps_every_current_repeat_state(
     recorder._responses["GetTransportSettings"] = {"PlayMode": current_play_mode}
     client = SpeakerClient("192.168.1.10")
 
-    assert await client.set_shuffle(True) == expected_mode
+    assert await client.set_shuffle(enabled=True) == expected_mode
 
 
 async def test_crossfade_get_and_set(recorder: _RecordingSoap) -> None:
@@ -536,7 +536,7 @@ async def test_crossfade_get_and_set(recorder: _RecordingSoap) -> None:
     client = SpeakerClient("192.168.1.10")
 
     assert await client.get_crossfade() is True
-    await client.set_crossfade(False)
+    await client.set_crossfade(enabled=False)
 
     assert recorder.calls[-1][3]["CrossfadeMode"] == "0"
 
@@ -813,7 +813,7 @@ async def test_mute_get_set_and_toggle(recorder: _RecordingSoap) -> None:
 
     assert await client.get_mute() is True
 
-    await client.set_mute(False)
+    await client.set_mute(muted=False)
     set_call = next(call for call in recorder.calls if call[2] == "SetMute")
     assert set_call[3]["DesiredMute"] == "0"
 

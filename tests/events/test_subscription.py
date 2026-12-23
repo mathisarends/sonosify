@@ -365,9 +365,11 @@ async def test_skipped_service_is_not_renewed(
     assert renewed == {"http://192.168.1.10:1400/MediaRenderer/AVTransport/Event"}
 
 
-@pytest.mark.parametrize("timeout", [True, False], ids=["read-timeout", "http-503"])
+@pytest.mark.parametrize(
+    "read_timeout", [True, False], ids=["read-timeout", "http-503"]
+)
 async def test_partial_start_retries_transport_on_current_coordinator(
-    fake_http: _FakeHttpClient, fast_renewals: None, timeout: bool
+    fake_http: _FakeHttpClient, fast_renewals: None, read_timeout: bool
 ) -> None:
     group = _Group()
 
@@ -375,7 +377,7 @@ async def test_partial_start_retries_transport_on_current_coordinator(
         if "AVTransport" in url:
             fake_http.before_subscribe = None
             group.coordinator = ("192.168.1.22", 1400)
-            if timeout:
+            if read_timeout:
                 raise httpx2.ReadTimeout("player unavailable")
             request = httpx2.Request("SUBSCRIBE", url)
             raise httpx2.HTTPStatusError(
@@ -534,12 +536,12 @@ def _zone_name_body(room: str) -> bytes:
     )
 
 
-async def _until(condition: Callable[[], bool], *, timeout: float = 2.0) -> None:
+async def _until(condition: Callable[[], bool]) -> None:
     async def wait() -> None:
-        while not condition():
+        while not condition():  # noqa: ASYNC110 -- polls any state of the fake player
             await asyncio.sleep(0.01)
 
-    await asyncio.wait_for(wait(), timeout=timeout)
+    await asyncio.wait_for(wait(), timeout=2.0)
 
 
 @pytest.mark.parametrize("cancel_start", [False, True])

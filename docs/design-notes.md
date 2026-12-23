@@ -72,8 +72,8 @@ note when you add such code, and back it with a test where one is possible.
   startup delay.
 - Closing a player takes the lock of `prepare()`. An unfinished `prepare()` can then
   neither reopen the WebSocket nor leave a server behind.
-- If the cancellation on the player fails too, the error of the audio producer is the
-  one that is raised.
+- If the cancellation on the player fails too with a `SonosifyError`, the error of the
+  audio producer is the one that is raised.
 
 ## Events (`events/`)
 

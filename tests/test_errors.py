@@ -77,6 +77,19 @@ def test_local_api_error_response_property_returns_a_copy() -> None:
     assert error.response == {"key": "value"}
 
 
+def test_local_api_error_keeps_the_response_it_was_raised_with() -> None:
+    response: dict[str, object] = {"key": "value"}
+    error = LocalAPIError("boom", response=response)
+
+    response["key"] = "mutated"
+
+    assert error.response == {"key": "value"}
+
+
+def test_local_api_error_without_a_response_has_an_empty_one() -> None:
+    assert LocalAPIError("boom").response == {}
+
+
 def test_speaker_not_found_error_details_with_and_without_query() -> None:
     with_query = SpeakerNotFoundError("no match", query="kitchen")
     assert with_query.query == "kitchen"

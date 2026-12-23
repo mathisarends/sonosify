@@ -35,7 +35,7 @@ def find_player_locations(timeout_seconds: float) -> set[str]:
                         socket.IP_MULTICAST_IF,
                         socket.inet_aton(address),
                     )
-                sock.setblocking(False)
+                sock.setblocking(False)  # noqa: FBT003 -- the socket API takes the flag by position only
                 sock.sendto(_SSDP_SEARCH_MESSAGE, _SSDP_ADDRESS)
             except OSError:
                 sock.close()

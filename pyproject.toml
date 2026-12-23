@@ -51,11 +51,11 @@ dev = [
     # Only the scripts in examples/ read their configuration from the environment.
     "pydantic-settings>=2.14.2",
     "ruff>=0.14.0",
-    "smelt-cli==0.33.0",
+    "smelt-cli==0.34.0",
 ]
 
 [tool.uv.sources]
-house-policy = { git = "https://github.com/mathisarends/smelt", tag = "v0.33.0", subdirectory = "policies" }
+house-policy = { git = "https://github.com/mathisarends/smelt", tag = "v0.34.0", subdirectory = "policies" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -71,24 +71,9 @@ strict = true
 plugins = ["pydantic.mypy"]
 
 [tool.ruff]
-target-version = "py313"
-line-length = 88
+extend = "ruff.base.toml"
 
-[tool.ruff.lint]
-select = [
-    "BLE",  # flake8-blind-except
-    "E",    # pycodestyle errors
-    "F",    # pyflakes
-    "I",    # isort
-    "UP",   # pyupgrade
-    "B",    # flake8-bugbear
-    "SIM",  # flake8-simplify
-    "C4",   # flake8-comprehensions
-]
-
-[tool.ruff.lint.per-file-ignores]
+[tool.ruff.lint.extend-per-file-ignores]
 "examples/*" = ["E501"]
-"tests/*" = ["E501"]
-
-[tool.ruff.lint.isort]
-combine-as-imports = true
+# pytest passes parameters by name, and fakes copy the signature they replace.
+"tests/**" = ["FBT001"]

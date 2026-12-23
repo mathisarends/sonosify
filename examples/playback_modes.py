@@ -29,11 +29,11 @@ async def main() -> None:
         client = await sonos.speaker(room)
         match setting:
             case "shuffle":
-                result = await client.set_shuffle(value == "on")
+                result = await client.set_shuffle(enabled=value == "on")
             case "repeat":
                 result = await client.set_repeat(value)
             case "crossfade":
-                await client.set_crossfade(value == "on")
+                await client.set_crossfade(enabled=value == "on")
                 result = await client.get_crossfade()
             case "sleep":
                 await client.configure_sleep_timer(None if value == "off" else value)
