@@ -47,7 +47,7 @@ class AudioClipWebSocket:
     async def send_command(
         self,
         command: Mapping[str, Any],
-        options: Mapping[str, Any] | None = None,
+        options: Mapping[str, Any] = {},
     ) -> dict[str, Any]:
         async with self._command_lock:
             connection = await self._open()
@@ -111,9 +111,9 @@ class AudioClipWebSocket:
         self,
         connection: ClientConnection,
         command: Mapping[str, Any],
-        options: Mapping[str, Any] | None = None,
+        options: Mapping[str, Any] = {},
     ) -> _JsonObject:
-        payload = json.dumps([dict(command), {} if options is None else dict(options)])
+        payload = json.dumps([dict(command), dict(options)])
         loop = asyncio.get_running_loop()
         response: asyncio.Future[_JsonObject] = loop.create_future()
         self._pending_response = response

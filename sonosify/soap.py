@@ -19,7 +19,7 @@ async def soap_call(
     service_urn: str,
     *,
     action: str,
-    args: Mapping[str, object] | None = None,
+    args: Mapping[str, object] = {},
 ) -> dict[str, str]:
     envelope = _build_envelope(service_urn, action, args)
     logger.debug("-> POST %s %s#%s\n%s", endpoint_url, service_urn, action, envelope)
@@ -54,16 +54,14 @@ async def soap_call(
     return {}
 
 
-def _build_envelope(
-    service_urn: str, action: str, args: Mapping[str, object] | None = None
-) -> str:
+def _build_envelope(service_urn: str, action: str, args: Mapping[str, object]) -> str:
     body = [
         '<?xml version="1.0"?>',
         f'<s:Envelope xmlns:s="{_SOAP_ENV_NS}" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">',
         "<s:Body>",
         f'<u:{action} xmlns:u="{escape(service_urn, quote=True)}">',
     ]
-    for key, value in sorted(({} if args is None else args).items()):
+    for key, value in sorted(args.items()):
         safe_key = _safe_tag(key)
         body.append(f"<{safe_key}>{escape(str(value), quote=False)}</{safe_key}>")
     body.extend([f"</u:{action}>", "</s:Body>", "</s:Envelope>"])

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Self, override
 
 from pydantic import BaseModel, ConfigDict
@@ -54,10 +54,8 @@ class NetworkError(SonosifyError):
 
 
 class LocalAPIError(SonosifyError):
-    def __init__(
-        self, message: str, *, response: dict[str, object] | None = None
-    ) -> None:
-        self._response = {} if response is None else response
+    def __init__(self, message: str, *, response: Mapping[str, object] = {}) -> None:
+        self._response = dict(response)
         super().__init__(message)
 
     @classmethod

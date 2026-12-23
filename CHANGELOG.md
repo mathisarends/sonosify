@@ -62,6 +62,9 @@ API, and every break is listed here with its migration.
   await soap_call(http, url, urn, action="Play", args={"Speed": "1"})
   ```
 
+- `LocalAPIError(response=)` and `soap_call(args=)` in `sonosify.soap` no longer accept
+  `None`. Omit the argument instead. `LocalAPIError` copies the response, so a later
+  change of the passed dictionary does not reach the error.
 - `PlaybackState.state` is a `TransportState`, or `None` instead of `""` when the
   player reports an unknown state. Comparisons with strings such as `"PLAYING"` keep
   working; replace checks for `""` with `is None`.
