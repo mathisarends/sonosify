@@ -5,6 +5,8 @@ API, and every break is listed here with its migration.
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-24
+
 ### Breaking changes
 
 - The aliases `SonosClient` and `Speaker` are gone. They were the names from before
