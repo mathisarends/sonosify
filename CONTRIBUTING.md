@@ -44,15 +44,15 @@ Test through the public API and observable behavior. `smelt` rejects access to
 ## Linting and formatting
 
 The project uses [ruff](https://docs.astral.sh/ruff/) for both linting and
-formatting. `pyproject.toml` extends the shared settings in `ruff.base.toml`:
+formatting. `pyproject.toml` extends the shared settings in `.smelt/ruff.toml`:
 
 ```powershell
 uv run ruff check .
 uv run ruff format .
 ```
 
-`ruff format --check .` (without modifying files) is what CI runs, so run the
-plain `ruff format .` locally first if it reports issues.
+CI checks both without modifying files, as part of `smelt verify`. Ruff also formats
+the Python blocks in Markdown files.
 
 ## Type checking
 
@@ -68,10 +68,10 @@ uv run mypy
 [smelt](https://github.com/mathisarends/smelt) checks what ruff cannot see:
 layers and their allowed dependencies, third-party imports per layer, naming and
 visibility conventions, and test quality. The policy is `smelt.yml`. It extends the
-shared settings in `smelt.base.yml` and adds the layers of this library.
+shared settings in `.smelt/base.yml` and adds the layers of this library.
 
 ```powershell
-uv run smelt check --fail-on warning        # what CI checks
+uv run smelt verify                         # what CI checks: shared copies, Ruff and Smelt
 uv run smelt check --staged                 # only what you are about to commit
 uv run smelt explain layout/definition-order  # why a rule exists and how to fix a finding
 uv run smelt context sonosify/clip --guide  # the rules for what you are editing
@@ -89,30 +89,26 @@ and Pydantic models, whose docstrings end up in their JSON schema. Say it with a
 a type, or a test. What a speaker does that no name can tell belongs in
 [`docs/design-notes.md`](docs/design-notes.md).
 
-`smelt.base.yml`, `ruff.base.toml`, and the agent skill under `.agents/skills/smelt/`
-are generated. Do not edit them. To upgrade, raise `smelt-cli`, the `house-policy` tag,
-and the tag of the shared workflow in `ci.yml` together, then run:
+`.smelt/base.yml`, `.smelt/ruff.toml`, and the agent skill under `.agents/skills/smelt/`
+are generated. Do not edit them. To upgrade, raise the `smelt-cli[policy]` pin in
+`pyproject.toml`, then run:
 
 ```powershell
 uv lock
-uv run house-policy sync
+uv run smelt policy sync
 uv run smelt skill install --force
 ```
 
 ## Matching CI
 
-CI (`.github/workflows/ci.yml`) runs `ruff check`, `ruff format --check`,
-`smelt check`, and `house-policy sync --check` once, in the shared workflow of Smelt,
-and `mypy` and `pytest` on Python 3.13 and 3.14. On Windows and macOS it runs the
+CI (`.github/workflows/ci.yml`) runs `smelt verify` once, and `mypy` and
+`pytest` on Python 3.13 and 3.14. On Windows and macOS it runs the
 tests only, because socket behavior differs there.
 Running the same commands locally before pushing will catch almost everything CI
 would flag:
 
 ```powershell
-uv run ruff check .
-uv run ruff format --check .
-uv run smelt check --fail-on warning
-uv run house-policy sync --check
+uv run smelt verify
 uv run mypy
 uv run pytest
 ```

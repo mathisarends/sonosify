@@ -206,12 +206,7 @@ class SonosController:
             self._require_session(http)
             key = (target.ip, target.port)
             client = self._clients.get(key)
-            if (
-                client is not None
-                and target.uid
-                and client.uid
-                and target.uid != client.uid
-            ):
+            if client is not None and _is_other_player(client, target):
                 previous, client = client, None
                 self._retired_clients.add(previous)
             if client is None or client.is_closed:
@@ -291,6 +286,10 @@ def _member(system: SonosSystem | None, target: SpeakerInfo) -> SpeakerInfo | No
         return None
     address = (target.ip, target.port)
     return next((s for s in system.speakers if (s.ip, s.port) == address), None)
+
+
+def _is_other_player(client: SpeakerClient, target: SpeakerInfo) -> bool:
+    return bool(target.uid) and client.uid not in {"", target.uid}
 
 
 async def _cancel_task(task: asyncio.Task[object]) -> None:

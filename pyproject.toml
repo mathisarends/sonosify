@@ -42,7 +42,6 @@ exclude = ["/.agents", "/static"]
 
 [dependency-groups]
 dev = [
-    "house-policy",
     "mypy>=1.18",
     "pre-commit>=4.0",
     "pytest>=9.1.1",
@@ -50,12 +49,8 @@ dev = [
     "pytest-cov>=7.1.0",
     # Only the scripts in examples/ read their configuration from the environment.
     "pydantic-settings>=2.14.2",
-    "ruff>=0.14.0",
-    "smelt-cli==0.34.0",
+    "smelt-cli[policy]==0.36.0",
 ]
-
-[tool.uv.sources]
-house-policy = { git = "https://github.com/mathisarends/smelt", tag = "v0.34.0", subdirectory = "policies" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -71,9 +66,7 @@ strict = true
 plugins = ["pydantic.mypy"]
 
 [tool.ruff]
-extend = "ruff.base.toml"
+extend = ".smelt/ruff.toml"
 
 [tool.ruff.lint.extend-per-file-ignores]
 "examples/*" = ["E501"]
-# pytest passes parameters by name, and fakes copy the signature they replace.
-"tests/**" = ["FBT001"]

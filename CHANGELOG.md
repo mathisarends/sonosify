@@ -15,6 +15,7 @@ API, and every break is listed here with its migration.
   ```python
   # before
   from sonosify import SonosClient, Speaker
+
   # after
   from sonosify import SpeakerClient, SpeakerInfo
   ```
