@@ -538,7 +538,7 @@ def _zone_name_body(room: str) -> bytes:
 
 async def _until(condition: Callable[[], bool]) -> None:
     async def wait() -> None:
-        while not condition():  # noqa: ASYNC110 -- polls any state of the fake player
+        while not condition():
             await asyncio.sleep(0.01)
 
     await asyncio.wait_for(wait(), timeout=2.0)

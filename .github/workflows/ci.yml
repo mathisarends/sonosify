@@ -15,7 +15,25 @@ concurrency:
 
 jobs:
   style:
-    uses: mathisarends/smelt/.github/workflows/style.yml@v0.34.0
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: uv sync --locked --dev
+
+      - name: Policy, Ruff, formatting and Smelt
+        run: uv run --frozen smelt verify --format github
 
   test:
     runs-on: ubuntu-latest
