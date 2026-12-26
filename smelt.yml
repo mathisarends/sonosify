@@ -99,8 +99,5 @@ rules:
 
 ignore:
   - rule: typing/untyped-dict-return
-    modules: [sonosify.errors]
-    reason: LocalAPIError.response is the reply as the player sent it; its keys depend on command and firmware.
-  - rule: typing/untyped-dict-return
     modules: [sonosify.clip.websocket]
     reason: Owns the wire format; the fields of a reply depend on the command and firmware.
