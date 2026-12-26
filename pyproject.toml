@@ -49,7 +49,7 @@ dev = [
     "pytest-cov>=7.1.0",
     # Only the scripts in examples/ read their configuration from the environment.
     "pydantic-settings>=2.14.2",
-    "smelt-cli[policy]==0.36.0",
+    "smelt-cli[policy]==0.37.0",
 ]
 
 [tool.pytest.ini_options]
