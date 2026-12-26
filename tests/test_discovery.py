@@ -231,7 +231,7 @@ async def _discover_kitchen(
         ),
         _household('<ZoneGroupMember Location="http://192.168.1.10:1400"/>'),
         _household('<ZoneGroupMember UUID="k" Location="http://192.168.1.10:bad"/>'),
-        RuntimeError("connection refused"),
+        httpx2.ConnectError("connection refused"),
     ],
     ids=["no-xml", "no-coordinator", "no-uuid", "bad-port", "unreachable"],
 )
@@ -242,6 +242,13 @@ async def test_discover_falls_back_to_single_groups_on_unusable_topology(
 
     assert [speaker.room_name for speaker in system.speakers] == ["Kitchen"]
     assert [group.id for group in system.groups] == ["RINCON_KITCHEN"]
+
+
+async def test_discover_does_not_hide_a_defect_as_an_unreachable_player(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(RuntimeError, match="something nobody expected"):
+        await _discover_kitchen(monkeypatch, RuntimeError("something nobody expected"))
 
 
 async def test_discover_ignores_children_that_are_no_group_members(

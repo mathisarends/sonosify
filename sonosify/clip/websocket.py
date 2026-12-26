@@ -105,7 +105,7 @@ class AudioClipWebSocket:
             player_id=player_id,
         )
         await self._exchange(connection, subscribe.model_dump(by_alias=True))
-        self._audio_clip_subscribed = self._connection is connection
+        self._audio_clip_subscribed = True
 
     async def _exchange(
         self,
@@ -135,7 +135,8 @@ class AudioClipWebSocket:
 
     async def _open(self) -> ClientConnection:
         if self._connection is not None:
-            if self._connection.state is State.OPEN:
+            is_read = self._reader_task is not None and not self._reader_task.done()
+            if is_read and self._connection.state is State.OPEN:
                 return self._connection
             await self._discard()
 
@@ -162,7 +163,6 @@ class AudioClipWebSocket:
         return connection
 
     async def _read_messages(self, connection: ClientConnection) -> None:
-        error: Exception | None = None
         try:
             while True:
                 raw_message = await connection.recv()
@@ -171,18 +171,12 @@ class AudioClipWebSocket:
                     self._resolve_response(header, body)
                 else:
                     self._dispatch_event(header, body)
-        except asyncio.CancelledError:
-            raise
         except (OSError, WebSocketException) as exc:
-            error = NetworkError(f"local Sonos WebSocket connection lost: {exc}")
+            self._fail_pending(
+                NetworkError(f"local Sonos WebSocket connection lost: {exc}")
+            )
         except Exception as exc:  # noqa: BLE001 -- nobody awaits this task, so pending commands receive the error
-            error = exc
-        finally:
-            if self._connection is connection:
-                self._connection = None
-                self._audio_clip_subscribed = False
-            if error is not None:
-                self._fail_pending(error)
+            self._fail_pending(exc)
 
     def _resolve_response(self, header: _MessageHeader, body: _JsonObject) -> None:
         response = self._pending_response

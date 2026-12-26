@@ -14,6 +14,7 @@ from sonosify import (
     AVTransportEvent,
     EventService,
     InvalidArgumentError,
+    NetworkError,
     SonosController,
     SonosEvent,
     SpeakerClient,
@@ -681,13 +682,14 @@ class _Group:
     def __init__(self) -> None:
         self.coordinator = _COORDINATOR
         self.failures = 0
+        self.failure: Exception = NetworkError("group is changing")
         self.lookups = 0
 
     async def locate(self) -> tuple[str, int]:
         self.lookups += 1
         if self.failures:
             self.failures -= 1
-            raise RuntimeError("group is changing")
+            raise self.failure
         return self.coordinator
 
 
@@ -716,18 +718,28 @@ async def test_transport_events_come_from_the_coordinator(
     ]
 
 
-@pytest.mark.parametrize("failures", [0, 2])
+@pytest.mark.parametrize(
+    ("failures", "failure"),
+    [
+        (0, NetworkError("unused")),
+        (2, NetworkError("group is changing")),
+        (2, RuntimeError("something nobody expected")),
+    ],
+    ids=["at-once", "after-network-errors", "after-unexpected-errors"],
+)
 async def test_transport_events_follow_the_coordinator(
     fake_http: _FakeHttpClient,
     monkeypatch: pytest.MonkeyPatch,
     group_subscription: tuple[_Group, EventSubscription],
     failures: int,
+    failure: Exception,
 ) -> None:
     monkeypatch.setattr(subscription_module, "_RETRY_INTERVAL_SECONDS", 0.01)
     group, subscription = group_subscription
     previous = fake_http.callback_for("AVTransport")
     group.coordinator = _NEXT_COORDINATOR
     group.failures = failures
+    group.failure = failure
 
     await fake_http.notify(
         _zone_name_body("Kitchen"), fake_http.callback_for("ZoneGroupTopology")
@@ -812,3 +824,32 @@ async def test_lost_topology_tracking_is_not_a_lost_requested_service(
         )
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(anext(subscription), timeout=0.05)
+
+
+@pytest.mark.parametrize(
+    ("failure", "has_traceback"),
+    [
+        (NetworkError("group is changing"), False),
+        (RuntimeError("something nobody expected"), True),
+    ],
+)
+async def test_only_unexpected_errors_of_the_follower_log_a_traceback(
+    fake_http: _FakeHttpClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    group_subscription: tuple[_Group, EventSubscription],
+    failure: Exception,
+    has_traceback: bool,
+) -> None:
+    monkeypatch.setattr(subscription_module, "_RETRY_INTERVAL_SECONDS", 0.01)
+    group, _ = group_subscription
+    group.failures = 1
+    group.failure = failure
+
+    await fake_http.notify(
+        _zone_name_body("Kitchen"), fake_http.callback_for("ZoneGroupTopology")
+    )
+    await _until(lambda: group.lookups == 3)
+
+    (record,) = caplog.records
+    assert (record.exc_info is not None) is has_traceback

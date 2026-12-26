@@ -68,6 +68,7 @@ class LocalAPIError(SonosifyError):
         return cls(message, response=response)
 
     @property
+    # smelt: ignore-next[typing/untyped-dict-return] -- the reply as the player sent it, its keys depend on command and firmware
     def response(self) -> dict[str, object]:
         return dict(self._response)
 

@@ -5,6 +5,18 @@ API, and every break is listed here with its migration.
 
 ## Unreleased
 
+### Changed
+
+- The event subscription logs an unexpected error while it follows its group
+  coordinator with a traceback. An unreachable player stays a one-line warning.
+- `discover()` skips a player that does not answer, but no longer hides other
+  exceptions while it reads the household.
+
+### Fixed
+
+- A player reply that is not a valid message no longer leaves the clip WebSocket
+  open. The next command, or closing the client, closes that connection.
+
 ## 0.7.0 - 2026-12-24
 
 ### Breaking changes
