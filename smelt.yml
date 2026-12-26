@@ -66,12 +66,10 @@ architecture:
     # A facade holds supported names only; the client wires the modules beside it.
     - match: sonosify.clip
       public: [".", player]
-      min_imports_to_bundle: 2
       min_importers_to_export: 2
       test_access: mirrored
     - match: sonosify.events
       public: [".", subscription]
-      min_imports_to_bundle: 2
       min_importers_to_export: 2
       test_access: mirrored
 
@@ -106,6 +104,3 @@ ignore:
   - rule: typing/untyped-dict-return
     modules: [sonosify.clip.websocket]
     reason: Owns the wire format; the fields of a reply depend on the command and firmware.
-  - rule: api/excess-package-import-paths
-    modules: [sonosify.client]
-    reason: The facades export what consumers use; AudioClipPlayer and EventSubscription are wired by the client alone.
