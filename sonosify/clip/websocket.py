@@ -135,8 +135,8 @@ class AudioClipWebSocket:
 
     async def _open(self) -> ClientConnection:
         if self._connection is not None:
-            is_readable = self._connection_error is None
-            if is_readable and self._connection.state is State.OPEN:
+            is_read = self._reader_task is not None and not self._reader_task.done()
+            if is_read and self._connection.state is State.OPEN:
                 return self._connection
             await self._discard()
 

@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
+from websockets.exceptions import ConnectionClosedError
 from websockets.protocol import State
 
 import sonosify.clip.websocket as websocket_module
@@ -17,7 +18,7 @@ from sonosify.clip.websocket import AudioClipWebSocket
 class _Connection:
     def __init__(self, *responses: str, send_error: Exception | None = None) -> None:
         self._responses = list(responses)
-        self._incoming: asyncio.Queue[str] = asyncio.Queue()
+        self._incoming: asyncio.Queue[str | Exception] = asyncio.Queue()
         self._send_error = send_error
         self._awaiting_response = False
         self.state = State.OPEN
@@ -36,9 +37,11 @@ class _Connection:
     async def recv(self) -> str:
         response = await self._incoming.get()
         self._awaiting_response = False
+        if isinstance(response, Exception):
+            raise response
         return response
 
-    def emit(self, message: str) -> None:
+    def emit(self, message: str | Exception) -> None:
         self._incoming.put_nowait(message)
 
     async def close(self) -> None:
@@ -376,8 +379,30 @@ async def test_close_fails_clip_waiters_and_allows_a_fresh_connection(
     assert result.status == "DONE"
 
 
+async def _lose_the_player(connection: _Connection) -> None:
+    connection.state = State.CLOSED
+    connection.emit(ConnectionClosedError(None, None))
+    await asyncio.sleep(0)
+
+
+async def _receive_garbage(connection: _Connection) -> None:
+    connection.emit("not json")
+    await asyncio.sleep(0)
+
+
+async def _cancel_every_other_task(connection: _Connection) -> None:
+    for task in asyncio.all_tasks() - {asyncio.current_task()}:
+        task.cancel()
+    await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize(
+    "interrupt", [_lose_the_player, _receive_garbage, _cancel_every_other_task]
+)
 async def test_prepared_subscription_is_restored_before_load(
-    monkeypatch: pytest.MonkeyPatch, transport: AudioClipWebSocket
+    monkeypatch: pytest.MonkeyPatch,
+    transport: AudioClipWebSocket,
+    interrupt: Callable[[_Connection], Awaitable[None]],
 ) -> None:
     ok = '[{"success": true}, {}]'
     first = _Connection(ok)
@@ -389,10 +414,11 @@ async def test_prepared_subscription_is_restored_before_load(
 
     monkeypatch.setattr(websocket_module, "connect", connect)
     await transport.subscribe_audio_clips("RINCON_1")
-    first.state = State.CLOSED
+    await interrupt(first)
     result = await transport.send_command({"command": "loadAudioClip"})
 
     assert result == {"id": "clip-2"}
+    assert first.close_calls == 1
     assert [json.loads(message)[0] for message in second.sent] == [
         {
             "namespace": "audioClip:1",
