@@ -244,6 +244,13 @@ async def test_discover_falls_back_to_single_groups_on_unusable_topology(
     assert [group.id for group in system.groups] == ["RINCON_KITCHEN"]
 
 
+async def test_discover_does_not_hide_a_defect_as_an_unreachable_player(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(RuntimeError, match="something nobody expected"):
+        await _discover_kitchen(monkeypatch, RuntimeError("something nobody expected"))
+
+
 async def test_discover_ignores_children_that_are_no_group_members(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

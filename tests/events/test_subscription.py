@@ -824,3 +824,32 @@ async def test_lost_topology_tracking_is_not_a_lost_requested_service(
         )
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(anext(subscription), timeout=0.05)
+
+
+@pytest.mark.parametrize(
+    ("failure", "has_traceback"),
+    [
+        (NetworkError("group is changing"), False),
+        (RuntimeError("something nobody expected"), True),
+    ],
+)
+async def test_only_unexpected_errors_of_the_follower_log_a_traceback(
+    fake_http: _FakeHttpClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    group_subscription: tuple[_Group, EventSubscription],
+    failure: Exception,
+    has_traceback: bool,
+) -> None:
+    monkeypatch.setattr(subscription_module, "_RETRY_INTERVAL_SECONDS", 0.01)
+    group, _ = group_subscription
+    group.failures = 1
+    group.failure = failure
+
+    await fake_http.notify(
+        _zone_name_body("Kitchen"), fake_http.callback_for("ZoneGroupTopology")
+    )
+    await _until(lambda: group.lookups == 3)
+
+    (record,) = caplog.records
+    assert (record.exc_info is not None) is has_traceback
