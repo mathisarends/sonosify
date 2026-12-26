@@ -8,7 +8,7 @@ from xml.etree import ElementTree
 
 import httpx2
 
-from sonosify.errors import SubscriptionError
+from sonosify.errors import SonosifyError, SubscriptionError
 from sonosify.network import local_ip_for
 from sonosify.parsing import int_or_none, parse_headers
 
@@ -299,10 +299,14 @@ class EventSubscription:
             self._topology_changed.clear()
             try:
                 await self._move_to_coordinator()
-            except Exception as error:  # noqa: BLE001 -- no other event announces this group change again
+            except (SonosifyError, httpx2.HTTPError) as error:
                 logger.warning("%s lost its coordinator: %r", self._room.ip, error)
-                await asyncio.sleep(_RETRY_INTERVAL_SECONDS)
-                self._topology_changed.set()
+            except Exception:
+                logger.exception("%s cannot follow its coordinator", self._room.ip)
+            else:
+                continue
+            await asyncio.sleep(_RETRY_INTERVAL_SECONDS)
+            self._topology_changed.set()
 
     async def _move_to_coordinator(self) -> None:
         coordinator = await self._coordinator()

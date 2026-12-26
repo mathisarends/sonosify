@@ -14,6 +14,7 @@ from sonosify import (
     AVTransportEvent,
     EventService,
     InvalidArgumentError,
+    NetworkError,
     SonosController,
     SonosEvent,
     SpeakerClient,
@@ -681,13 +682,14 @@ class _Group:
     def __init__(self) -> None:
         self.coordinator = _COORDINATOR
         self.failures = 0
+        self.failure: Exception = NetworkError("group is changing")
         self.lookups = 0
 
     async def locate(self) -> tuple[str, int]:
         self.lookups += 1
         if self.failures:
             self.failures -= 1
-            raise RuntimeError("group is changing")
+            raise self.failure
         return self.coordinator
 
 
@@ -716,18 +718,28 @@ async def test_transport_events_come_from_the_coordinator(
     ]
 
 
-@pytest.mark.parametrize("failures", [0, 2])
+@pytest.mark.parametrize(
+    ("failures", "failure"),
+    [
+        (0, NetworkError("unused")),
+        (2, NetworkError("group is changing")),
+        (2, RuntimeError("something nobody expected")),
+    ],
+    ids=["at-once", "after-network-errors", "after-unexpected-errors"],
+)
 async def test_transport_events_follow_the_coordinator(
     fake_http: _FakeHttpClient,
     monkeypatch: pytest.MonkeyPatch,
     group_subscription: tuple[_Group, EventSubscription],
     failures: int,
+    failure: Exception,
 ) -> None:
     monkeypatch.setattr(subscription_module, "_RETRY_INTERVAL_SECONDS", 0.01)
     group, subscription = group_subscription
     previous = fake_http.callback_for("AVTransport")
     group.coordinator = _NEXT_COORDINATOR
     group.failures = failures
+    group.failure = failure
 
     await fake_http.notify(
         _zone_name_body("Kitchen"), fake_http.callback_for("ZoneGroupTopology")
