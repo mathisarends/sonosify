@@ -231,7 +231,7 @@ async def _discover_kitchen(
         ),
         _household('<ZoneGroupMember Location="http://192.168.1.10:1400"/>'),
         _household('<ZoneGroupMember UUID="k" Location="http://192.168.1.10:bad"/>'),
-        RuntimeError("connection refused"),
+        httpx2.ConnectError("connection refused"),
     ],
     ids=["no-xml", "no-coordinator", "no-uuid", "bad-port", "unreachable"],
 )

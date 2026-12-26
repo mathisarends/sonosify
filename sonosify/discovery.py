@@ -7,7 +7,7 @@ from xml.etree import ElementTree
 import httpx2
 
 from .client import DEFAULT_TIMEOUT_SECONDS, SpeakerClient
-from .errors import DiscoveryError
+from .errors import DiscoveryError, SonosifyError
 from .models import Group, SpeakerInfo
 from .parsing import element_text, find_element
 from .ssdp import find_player_locations
@@ -79,7 +79,7 @@ async def _query_household(
                 speaker, timeout_seconds=timeout_seconds
             ) as client:
                 state = await client.get_zone_group_state()
-        except Exception:  # noqa: BLE001 -- any other player can report the whole household
+        except SonosifyError:
             continue
         household = parse_household(state, by_uid)
         if household is not None:
