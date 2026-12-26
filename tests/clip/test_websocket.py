@@ -194,6 +194,28 @@ async def test_websocket_transport_rejects_malformed_response_shape(
     await transport.close()
 
 
+async def test_websocket_transport_closes_a_connection_it_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unreadable = _Connection("not json")
+    readable = _Connection('[{"success": true}, {}]')
+    connections = iter((unreadable, readable))
+
+    async def connect(*args: object, **kwargs: object) -> _Connection:
+        return next(connections)
+
+    monkeypatch.setattr(websocket_module, "connect", connect)
+
+    transport = AudioClipWebSocket("192.168.1.10", timeout_seconds=1.0)
+    with pytest.raises(LocalAPIError, match="invalid WebSocket response"):
+        await transport.send_command({"command": "loadAudioClip"})
+    await transport.send_command({"command": "cancelAudioClip"})
+    await transport.close()
+
+    assert unreadable.close_calls == 1
+    assert readable.close_calls == 1
+
+
 async def test_websocket_transport_preserves_sonos_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

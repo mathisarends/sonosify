@@ -5,6 +5,11 @@ API, and every break is listed here with its migration.
 
 ## Unreleased
 
+### Fixed
+
+- A player reply that is not a valid message no longer leaves the clip WebSocket
+  open. The next command, or closing the client, closes that connection.
+
 ## 0.7.0 - 2026-12-24
 
 ### Breaking changes
