@@ -5,6 +5,8 @@ API, and every break is listed here with its migration.
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-27
+
 ### Added
 
 - `AudioClipStream` and `HostedAudioClip` now offer `wait_until_active()` and a
