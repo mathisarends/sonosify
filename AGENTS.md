@@ -11,10 +11,10 @@
 - Do not write comments. Only protocols, abstract classes, and Pydantic models have
   docstrings. Express rationale through names, types, and tests; player and protocol
   quirks that these cannot tell go into `docs/design-notes.md`.
-- `smelt.yml` is the architecture and convention policy. Run `uv run smelt verify`,
-  mypy and pytest before finishing a change, and use the skill in
+- `smelt.yml` is the architecture and convention policy. Before finishing a change, run
+  every command under "Matching CI" in `CONTRIBUTING.md`, and use the skill in
   `.agents/skills/smelt/` for rule details. Fix findings instead of weakening a rule;
   a deliberate exception goes on the affected line as
   `# smelt: ignore[family/rule] -- reason`. Never edit generated files: the skill and
-  `.smelt/`.
+  `.smelt/base.yml`.
 - Document user-visible changes in `CHANGELOG.md` under `Unreleased`.
