@@ -30,10 +30,24 @@ jobs:
           python-version: "3.14"
 
       - name: Install dependencies
+        id: install
         run: uv sync --locked --dev
 
-      - name: Policy, Ruff, formatting and Smelt
-        run: uv run --frozen smelt verify --format github
+      - name: Smelt Policy
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: uv run --frozen smelt policy check --active
+
+      - name: Ruff
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: uv run --frozen ruff check --no-fix --no-fix-only --output-format github
+
+      - name: Formatting
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: uv run --frozen ruff format --check
+
+      - name: Smelt
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: uv run --frozen smelt check --format github
 
   test:
     runs-on: ubuntu-latest
