@@ -1,5 +1,6 @@
 import asyncio
 import socket
+import time
 from collections.abc import AsyncIterator
 
 import httpx2
@@ -33,6 +34,8 @@ async def test_clip_server_serves_audio_and_marks_it_fetched(
     async with httpx2.AsyncClient() as client:
         head = await client.head(_url(server, token))
         fetched_by_head = hosted.fetched
+        assert hosted.requested_at is None
+        before_request = time.monotonic()
         response = await client.get(_url(server, token))
         await asyncio.wait_for(hosted.wait_until_fetched(), timeout=1.0)
         repeated = await client.get(_url(server, token))
@@ -42,6 +45,7 @@ async def test_clip_server_serves_audio_and_marks_it_fetched(
     assert response.content == b"wav-data"
     assert response.headers["content-type"] == "audio/wav"
     assert hosted.fetched is True
+    assert before_request <= hosted.requested_at <= time.monotonic()
     assert repeated.status_code == 404
 
 
@@ -79,7 +83,7 @@ async def test_head_request_does_not_claim_a_stream(server: AudioClipServer) -> 
 
     assert response.headers["content-type"] == "audio/wav"
     assert streamed.requested is False
-    assert streamed.claim() is True
+    assert streamed.requested_at is None
 
 
 async def test_clip_server_streams_before_body_is_complete(
@@ -122,11 +126,14 @@ async def test_clip_server_rejects_a_second_stream_request(
     async with httpx2.AsyncClient() as first, httpx2.AsyncClient() as second:
         request = asyncio.create_task(first.get(_url(server, token)))
         await asyncio.wait_for(streamed.wait_until_requested(), timeout=1.0)
+        first_request = streamed.requested_at
         response = await second.get(_url(server, token))
         await streamed.finish()
         await asyncio.wait_for(request, timeout=1.0)
 
     assert response.status_code == 409
+    assert first_request is not None
+    assert streamed.requested_at == first_request
 
 
 async def test_clip_server_close_unblocks_a_live_stream() -> None:

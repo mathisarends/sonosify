@@ -12,6 +12,7 @@ def test_clip_package_exports_only_the_supported_api() -> None:
         "AudioClip",
         "AudioClipOptions",
         "AudioClipStream",
+        "AudioClipTiming",
         "ClipContentType",
         "ClipLEDBehavior",
         "ClipPriority",

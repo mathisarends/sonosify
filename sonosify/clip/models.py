@@ -65,6 +65,20 @@ class AudioClipOptions(BaseModel):
     )
 
 
+class AudioClipTiming(BaseModel):
+    """Local time.monotonic() seconds at the first observation of each milestone.
+
+    A missing observation stays None. ACTIVE is a player report, so its receipt
+    time can differ from the instant sound reaches a microphone.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    requested_at: float | None = None
+    active_at: float | None = None
+    finished_at: float | None = None
+
+
 class AudioClip(BaseModel):
     """Typed view of the ``loadAudioClip`` WebSocket command response."""
 

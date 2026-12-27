@@ -22,6 +22,7 @@ from sonosify import (
     streaming_wav_header,
 )
 from sonosify.clip.media import HostedAudio
+from sonosify.clip.timing import ClipPlayback
 from sonosify.clip.websocket import AudioClipWebSocket
 
 _OPTIONS = AudioClipOptions(app_id="test")
@@ -65,6 +66,7 @@ class _Server:
 
     def add(self, clip: HostedAudio) -> str:
         self.added.append((clip.audio, clip.content_type))
+        clip.record_request_threadsafe()
         clip.mark_fetched_threadsafe()
         return "token.wav"
 
@@ -99,15 +101,17 @@ class _WebSocket:
             raise self.command_error
         return self.reply
 
-    async def wait_for_audio_clip(
-        self, clip_id: str, *, timeout_seconds: float | None = None
-    ) -> AudioClip:
-        return AudioClip(
+    def playback(self, clip_id: str) -> ClipPlayback:
+        playback = ClipPlayback()
+        clip = AudioClip(
             id=clip_id,
             name="Agent",
             app_id="com.example.agent",
-            status=ClipStatus.DONE,
+            status=ClipStatus.ACTIVE,
         )
+        playback.observe(clip, 1.0)
+        playback.observe(clip.model_copy(update={"status": ClipStatus.DONE}), 2.0)
+        return playback
 
     async def close(self) -> None:
         self._closed.append("websocket")
@@ -397,10 +401,14 @@ async def test_play_audio_clip_data_hosts_audio_and_waits_for_done(
     client = SpeakerClient("192.168.1.10", uid="RINCON_1")
     handle = await client.play_audio_clip_data(b"wav-data", options=_OPTIONS)
     await handle.wait_until_fetched(timeout_seconds=1.0)
+    active_at = await handle.wait_until_active(timeout_seconds=1.0)
     finished = await handle.wait_until_finished(timeout_seconds=1.0)
     fetched, status = handle.fetched, finished.status
 
     assert fetched is True
+    assert handle.timing.requested_at is not None
+    assert active_at == handle.timing.active_at == 1.0
+    assert handle.timing.finished_at == 2.0
     assert status is ClipStatus.DONE
     assert websocket.subscriptions == ["RINCON_1"]
     assert server.added == [(b"wav-data", "audio/wav")]
@@ -468,7 +476,7 @@ async def test_play_pcm_returns_terminal_status_if_the_player_never_fetches_the_
     prebuffer_seconds: float,
     terminal_in_load: bool,
 ) -> None:
-    queue_full = asyncio.Event()
+    playback = ClipPlayback()
     clip = AudioClip(
         id="early",
         name="pcm",
@@ -477,19 +485,14 @@ async def test_play_pcm_returns_terminal_status_if_the_player_never_fetches_the_
     )
     websocket.reply = clip.model_dump(by_alias=True)
 
-    async def terminal(clip_id, *, timeout_seconds=None):
-        assert not terminal_in_load
-        await asyncio.wait_for(queue_full.wait(), timeout=1)
-        return clip.model_copy(update={"status": status})
-
     async def chunks():
         for index in range(40):
-            if index == 31:
-                queue_full.set()
+            if index == 31 and not terminal_in_load:
+                playback.observe(clip.model_copy(update={"status": status}), 1.0)
             yield bytes(960)
         pytest.fail("producer continued after the queue filled")
 
-    monkeypatch.setattr(websocket, "wait_for_audio_clip", terminal)
+    monkeypatch.setattr(websocket, "playback", lambda clip_id: playback)
     async with SpeakerClient("127.0.0.1", uid="RINCON_1") as client:
         result = await client.play_pcm(
             chunks(),

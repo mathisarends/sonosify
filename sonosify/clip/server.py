@@ -56,8 +56,9 @@ class _ClipRequestHandler(BaseHTTPRequestHandler):
         if clip is None:
             self.send_error(404)
         elif isinstance(clip, HostedAudio):
+            clip.record_request_threadsafe()
             self._serve(clip)
-        elif clip.claim():
+        elif clip.record_request_threadsafe():
             self._stream(clip)
         else:
             self.send_error(409, "audio stream already requested")
@@ -95,7 +96,7 @@ class _ClipRequestHandler(BaseHTTPRequestHandler):
 
     def _stream(self, streamed: StreamedAudio) -> None:
         self._send_headers(streamed, _Header("Transfer-Encoding", "chunked"))
-        streamed.mark_requested_threadsafe()
+        streamed.mark_headers_sent_threadsafe()
         try:
             for chunk in streamed.iter_chunks():
                 size = f"{len(chunk):X}\r\n".encode("ascii")

@@ -1,8 +1,11 @@
 import asyncio
 import json
 import ssl
+import time
+from collections import deque
 from collections.abc import Mapping
 from typing import Any, cast
+from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from websockets.asyncio.client import ClientConnection, connect
@@ -13,7 +16,8 @@ from websockets.typing import Subprotocol
 from sonosify.errors import LocalAPIError, NetworkError
 from sonosify.protocol import ControlCommand, ControlNamespace
 
-from .models import AudioClip, has_finished
+from .models import AudioClip
+from .timing import ClipPlayback
 
 _API_KEY = "123e4567-e89b-12d3-a456-426655440000"
 _SUBPROTOCOL = Subprotocol("v1.api.smartspeaker.audio")
@@ -38,11 +42,12 @@ class AudioClipWebSocket:
         self._connection_error: Exception | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._pending_response: asyncio.Future[_JsonObject] | None = None
+        self._loading_clip = False
         self._command_lock = asyncio.Lock()
         self._subscription_player: str | None = None
         self._audio_clip_subscribed = False
-        self._clip_states: dict[str, AudioClip] = {}
-        self._clip_waiters: dict[str, set[asyncio.Future[AudioClip]]] = {}
+        self._playbacks: WeakValueDictionary[str, ClipPlayback] = WeakValueDictionary()
+        self._recent_clips: deque[ClipPlayback] = deque(maxlen=_MAX_CACHED_CLIP_STATES)
 
     async def send_command(
         self,
@@ -64,32 +69,15 @@ class AudioClipWebSocket:
             await self._subscribe(connection, player_id)
             self._subscription_player = player_id
 
-    async def wait_for_audio_clip(
-        self, clip_id: str, *, timeout_seconds: float | None = None
-    ) -> AudioClip:
-        async with asyncio.timeout(timeout_seconds):
-            while True:
-                current = self._clip_states.get(clip_id)
-                if current is not None and has_finished(current):
-                    return current
-
-                if self._connection_error is not None:
-                    raise self._connection_error
-
-                waiter: asyncio.Future[AudioClip] = (
-                    asyncio.get_running_loop().create_future()
-                )
-                self._clip_waiters.setdefault(clip_id, set()).add(waiter)
-                try:
-                    update = await waiter
-                finally:
-                    waiters = self._clip_waiters.get(clip_id)
-                    if waiters is not None:
-                        waiters.discard(waiter)
-                        if not waiters:
-                            self._clip_waiters.pop(clip_id, None)
-                if has_finished(update):
-                    return update
+    def playback(self, clip_id: str) -> ClipPlayback:
+        playback = self._playbacks.get(clip_id)
+        if playback is None:
+            playback = ClipPlayback()
+            self._playbacks[clip_id] = playback
+            self._recent_clips.append(playback)
+            if self._connection_error is not None:
+                playback.fail(self._connection_error)
+        return playback
 
     async def close(self) -> None:
         async with self._command_lock:
@@ -117,6 +105,7 @@ class AudioClipWebSocket:
         loop = asyncio.get_running_loop()
         response: asyncio.Future[_JsonObject] = loop.create_future()
         self._pending_response = response
+        self._loading_clip = command.get("command") == "loadAudioClip"
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 await connection.send(payload)
@@ -132,6 +121,7 @@ class AudioClipWebSocket:
         finally:
             if self._pending_response is response:
                 self._pending_response = None
+                self._loading_clip = False
 
     async def _open(self) -> ClientConnection:
         if self._connection is not None:
@@ -158,6 +148,8 @@ class AudioClipWebSocket:
             ) from exc
 
         self._connection = connection
+        self._playbacks.clear()
+        self._recent_clips.clear()
         self._connection_error = None
         self._reader_task = asyncio.create_task(self._read_messages(connection))
         return connection
@@ -166,11 +158,14 @@ class AudioClipWebSocket:
         try:
             while True:
                 raw_message = await connection.recv()
+                observed_at = time.monotonic()
                 header, body = _parse_message(raw_message)
                 if header.success is not None:
+                    if self._loading_clip and header.success and "status" in body:
+                        self._observe_clip(body, observed_at)
                     self._resolve_response(header, body)
-                else:
-                    self._dispatch_event(header, body)
+                elif header.type == "audioClipStatus":
+                    self._dispatch_event(body, observed_at)
         except (OSError, WebSocketException) as exc:
             self._fail_pending(
                 NetworkError(f"local Sonos WebSocket connection lost: {exc}")
@@ -189,23 +184,18 @@ class AudioClipWebSocket:
                 LocalAPIError.from_response(header.model_dump(exclude_none=True), body)
             )
 
-    def _dispatch_event(self, header: _MessageHeader, body: _JsonObject) -> None:
-        if header.type != "audioClipStatus":
-            return
+    def _dispatch_event(self, body: _JsonObject, observed_at: float) -> None:
         values = body.get("audioClips")
-        if not isinstance(values, list):
+        if isinstance(values, list):
+            for raw_clip in values:
+                self._observe_clip(raw_clip, observed_at)
+
+    def _observe_clip(self, raw_clip: object, observed_at: float) -> None:
+        try:
+            clip = AudioClip.model_validate(raw_clip)
+        except ValidationError:
             return
-        for raw_clip in values:
-            try:
-                clip = AudioClip.model_validate(raw_clip)
-            except ValidationError:
-                continue
-            self._clip_states[clip.id] = clip
-            if len(self._clip_states) > _MAX_CACHED_CLIP_STATES:
-                self._clip_states.pop(next(iter(self._clip_states)))
-            for waiter in self._clip_waiters.get(clip.id, ()):
-                if not waiter.done():
-                    waiter.set_result(clip)
+        self.playback(clip.id).observe(clip, observed_at)
 
     async def _discard(self) -> None:
         self._fail_pending(NetworkError("local Sonos WebSocket connection closed"))
@@ -222,10 +212,8 @@ class AudioClipWebSocket:
         self._connection_error = error
         if self._pending_response is not None and not self._pending_response.done():
             self._pending_response.set_exception(error)
-        for waiters in self._clip_waiters.values():
-            for waiter in waiters:
-                if not waiter.done():
-                    waiter.set_exception(error)
+        for playback in self._playbacks.values():
+            playback.fail(error)
 
 
 def _encrypted_but_unauthenticated() -> ssl.SSLContext:

@@ -4,8 +4,9 @@ from collections.abc import AsyncIterable, Awaitable, Callable
 from sonosify.errors import InvalidArgumentError, LifecycleError
 
 from .media import StreamedAudio
-from .models import AudioClip, has_finished
+from .models import AudioClip, AudioClipTiming, has_finished
 from .server import AudioClipServer
+from .timing import ClipPlayback
 from .websocket import AudioClipWebSocket
 
 
@@ -31,6 +32,7 @@ class AudioClipStream:
         self._prefix: list[bytes] = []
         self._written_bytes = 0
         self._clip: AudioClip | None = None
+        self._playback: ClipPlayback
         self._loaded = asyncio.Event()
         self._ended = False
         self._aborted = False
@@ -50,6 +52,13 @@ class AudioClipStream:
     @property
     def fetched(self) -> bool:
         return self._streamed.requested
+
+    @property
+    def timing(self) -> AudioClipTiming:
+        requested_at = self._streamed.requested_at
+        if not self._loaded.is_set():
+            return AudioClipTiming(requested_at=requested_at)
+        return self._playback.timing(requested_at)
 
     async def write(self, data: bytes) -> None:
         if not data:
@@ -90,13 +99,19 @@ class AudioClipStream:
         async with asyncio.timeout(timeout_seconds):
             await self._streamed.wait_until_requested()
 
+    async def wait_until_active(
+        self, *, timeout_seconds: float | None = None
+    ) -> float | None:
+        activation = self._wait_for_activation(timeout_seconds)
+        return await self._streamed.run_while_available(activation)
+
     async def wait_until_finished(
         self, *, timeout_seconds: float | None = None
     ) -> AudioClip:
         clip = self.clip
         if not has_finished(clip):
-            finished = self._websocket.wait_for_audio_clip(
-                clip.id, timeout_seconds=timeout_seconds
+            finished = self._playback.wait_until_finished(
+                timeout_seconds=timeout_seconds
             )
             clip = await self._streamed.run_while_available(finished)
             self._clip = clip
@@ -109,6 +124,11 @@ class AudioClipStream:
         self._streamed.close()
         self._server.remove(self._token)
 
+    async def _wait_for_activation(self, timeout_seconds: float | None) -> float | None:
+        async with asyncio.timeout(timeout_seconds):
+            await self._loaded.wait()
+            return await self._playback.wait_until_active()
+
     async def _wait_for_loaded_clip(self) -> AudioClip:
         await self._loaded.wait()
         return await self.wait_until_finished()
@@ -119,6 +139,7 @@ class AudioClipStream:
             self._prefix.clear()
             await self._streamed.put(prefix)
             self._clip = await self._load()
+            self._playback = self._websocket.playback(self._clip.id)
             self._loaded.set()
         except BaseException:
             self._prefix.clear()

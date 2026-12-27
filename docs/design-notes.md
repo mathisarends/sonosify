@@ -57,6 +57,10 @@ note when you add such code, and back it with a test where one is possible.
   mistaken for the reply to the next command.
 - Nobody awaits the task that reads the socket, so it hands every error to the
   pending commands.
+- A status event can arrive before the load reply gives the caller its clip ID.
+  The reader keeps recent clips in a bounded cache and timestamps reports as
+  they arrive. A live handle keeps its own playback record reachable even when
+  other clips fill the cache.
 - `HTTPServer` looks up its own name in DNS when it binds. This blocks the event loop
   for as long as the resolver takes, and nothing reads the name.
 - A streamed clip is handed from the event loop to one HTTP server thread; methods
