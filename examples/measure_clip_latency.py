@@ -1,6 +1,6 @@
 """Measure PCM delivery and Sonos clip status on one explicitly selected player.
 
-ACTIVE is the player's reported status, not an acoustic onset measurement.
+ACTIVE records when the SDK first hears from the player that the clip is playing.
 A negative PCM-to-HTTP time means the player was primed before PCM arrived.
 
     uv run python examples/measure_clip_latency.py --ip 192.168.1.20
@@ -15,7 +15,7 @@ import platform
 import statistics
 import struct
 from pathlib import Path
-from time import perf_counter
+from time import monotonic
 
 from sonosify import (
     AudioClipOptions,
@@ -40,17 +40,17 @@ async def _deliver_in_real_time(
     stream: AudioClipStream, pcm: bytes, *, chunk_bytes: int, bytes_per_second: int
 ) -> tuple[float, list[float]]:
     # Model generation may overlap stream setup; don't count it as library delay.
-    origin = perf_counter() + 0.2
+    origin = monotonic() + 0.2
     first_write = math.inf
     write_times = []
     for offset in range(0, len(pcm), chunk_bytes):
-        delay = origin + offset / bytes_per_second - perf_counter()
+        delay = origin + offset / bytes_per_second - monotonic()
         if delay > 0:
             await asyncio.sleep(delay)
-        before = perf_counter()
+        before = monotonic()
         first_write = min(first_write, before)
         await stream.write(pcm[offset : offset + chunk_bytes])
-        write_times.append((perf_counter() - before) * 1000)
+        write_times.append((monotonic() - before) * 1000)
     return first_write, write_times
 
 
@@ -67,42 +67,19 @@ async def _measure(
 ) -> dict[str, object]:
     pcm = _sine_pcm(sample_rate, channels, duration)
     chunk_bytes = max(1, round(sample_rate * chunk_ms / 1000)) * channels * 2
-    states: dict[str, dict[str, float]] = {}
-    websocket = client._websocket
-    dispatch = websocket._dispatch_event
-
-    def observe(header, body):
-        # Protocol timestamps avoid polling and its timer-dependent latency.
-        now = perf_counter()
-        for clip in body.get("audioClips", []):
-            if isinstance(clip, dict) and isinstance(clip.get("id"), str):
-                states.setdefault(clip["id"], {}).setdefault(
-                    clip.get("status", ""), now
-                )
-        dispatch(header, body)
-
-    websocket._dispatch_event = observe
-    started = perf_counter()
-    stream = None
-    fetched = None
+    started = monotonic()
+    stream = await client.stream_audio_clip(
+        options=AudioClipOptions(
+            app_id="sonosify.latency-benchmark",
+            name="PCM latency test",
+            volume=volume,
+            priority=ClipPriority.HIGH,
+            clip_type=ClipType.CUSTOM,
+        ),
+        prebuffer_bytes=round(prebuffer_ms * sample_rate * channels * 2 / 1000),
+    )
+    ready = monotonic()
     try:
-        stream = await client.stream_audio_clip(
-            options=AudioClipOptions(
-                app_id="sonosify.latency-benchmark",
-                name="PCM latency test",
-                volume=volume,
-                priority=ClipPriority.HIGH,
-                clip_type=ClipType.CUSTOM,
-            ),
-            prebuffer_bytes=round(prebuffer_ms * sample_rate * channels * 2 / 1000),
-        )
-        ready = perf_counter()
-
-        async def record_fetch() -> float:
-            await stream.wait_until_fetched(timeout_seconds=10)
-            return perf_counter()
-
-        fetched = asyncio.create_task(record_fetch())
         await stream.write(streaming_wav_header(sample_rate, channels))
         first_pcm, write_times = await _deliver_in_real_time(
             stream,
@@ -111,32 +88,34 @@ async def _measure(
             bytes_per_second=sample_rate * channels * 2,
         )
         await stream.end()
-        fetched_at = await fetched
         result = await stream.wait_until_finished(timeout_seconds=duration + 10)
-        active = states.get(stream.id, {}).get("ACTIVE")
+        timing = stream.timing
+        requested = timing.requested_at
+        active = timing.active_at
         return {
             "sample_rate": sample_rate,
             "channels": channels,
             "prebuffer_ms": prebuffer_ms,
             "repeat": repeat,
             "stream_setup_ms": (ready - started) * 1000,
-            "pcm_to_http_ms": (fetched_at - first_pcm) * 1000,
-            "pcm_to_active_ms": (active - first_pcm) * 1000 if active else None,
+            "pcm_to_http_ms": (requested - first_pcm) * 1000
+            if requested is not None
+            else None,
+            "pcm_to_active_ms": (active - first_pcm) * 1000
+            if active is not None
+            else None,
+            "http_to_active_ms": (active - requested) * 1000
+            if requested is not None and active is not None
+            else None,
             "write_p50_ms": statistics.median(write_times),
             "write_p95_ms": sorted(write_times)[math.ceil(0.95 * len(write_times)) - 1],
             "status": result.status.value if result.status else None,
         }
     except BaseException:
-        if stream is not None:
-            await asyncio.shield(stream.abort())
+        await asyncio.shield(stream.abort())
         raise
     finally:
-        if fetched is not None:
-            fetched.cancel()
-            await asyncio.gather(fetched, return_exceptions=True)
-        if stream is not None:
-            stream.close()
-        websocket._dispatch_event = dispatch
+        stream.close()
 
 
 def _format(value: str) -> tuple[int, int]:

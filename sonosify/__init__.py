@@ -3,6 +3,7 @@ from .clip import (
     AudioClip as AudioClip,
     AudioClipOptions as AudioClipOptions,
     AudioClipStream as AudioClipStream,
+    AudioClipTiming as AudioClipTiming,
     ClipContentType as ClipContentType,
     ClipLEDBehavior as ClipLEDBehavior,
     ClipPriority as ClipPriority,

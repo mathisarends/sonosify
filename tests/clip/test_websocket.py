@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import ssl
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
@@ -261,7 +262,8 @@ async def test_websocket_transport_routes_audio_clip_status_events(
         '{"audioClips": [{"id": "clip-1", "name": "Agent", '
         '"appId": "com.example.agent", "status": "DONE"}]}]'
     )
-    result = await transport.wait_for_audio_clip("clip-1", timeout_seconds=1.0)
+    playback = transport.playback("clip-1")
+    result = await asyncio.wait_for(playback.wait_until_finished(), timeout=1.0)
     await transport.close()
 
     assert result.status == "DONE"
@@ -293,6 +295,11 @@ async def test_websocket_transport_accepts_event_before_command_response(
     connection.emit(
         '[{"namespace": "audioClip:1", "type": "audioClipStatus"}, '
         '{"audioClips": [{"id": "clip-1", "name": "Agent", '
+        '"appId": "com.example.agent", "status": "ACTIVE"}]}]'
+    )
+    connection.emit(
+        '[{"namespace": "audioClip:1", "type": "audioClipStatus"}, '
+        '{"audioClips": [{"id": "clip-1", "name": "Agent", '
         '"appId": "com.example.agent", "status": "DONE"}]}]'
     )
 
@@ -302,12 +309,40 @@ async def test_websocket_transport_accepts_event_before_command_response(
     monkeypatch.setattr(websocket_module, "connect", connect)
 
     transport = AudioClipWebSocket("192.168.1.10", timeout_seconds=3.0)
+    before_load = time.monotonic()
     response = await transport.send_command({"command": "loadAudioClip"})
-    event = await transport.wait_for_audio_clip("clip-1", timeout_seconds=1.0)
+    after_load = time.monotonic()
+    playback = transport.playback("clip-1")
+    event = await asyncio.wait_for(playback.wait_until_finished(), timeout=1.0)
     await transport.close()
 
     assert response == {"id": "clip-1"}
     assert event.status == "DONE"
+    active = await asyncio.wait_for(playback.wait_until_active(), timeout=1)
+    assert before_load <= active <= playback.timing(None).finished_at <= after_load
+
+
+@pytest.mark.parametrize(
+    ("status", "started"), [("ACTIVE", True), ("DISMISSED", False)]
+)
+async def test_load_reply_can_report_playback_without_a_status_event(
+    monkeypatch: pytest.MonkeyPatch,
+    transport: AudioClipWebSocket,
+    status: str,
+    started: bool,
+) -> None:
+    clip = {"id": "clip", "name": "Agent", "appId": "test", "status": status}
+    connection = _Connection(json.dumps([{"success": True}, clip]))
+
+    async def connect(*args: object, **kwargs: object) -> _Connection:
+        return connection
+
+    monkeypatch.setattr(websocket_module, "connect", connect)
+    await transport.send_command({"command": "loadAudioClip"})
+    playback = transport.playback("clip")
+    active = await asyncio.wait_for(playback.wait_until_active(), timeout=1)
+    assert (active is not None) is started
+    assert (playback.timing(None).finished_at is None) is started
 
 
 @pytest.mark.parametrize("cancel_during_send", [False, True])
@@ -361,13 +396,16 @@ async def test_close_fails_clip_waiters_and_allows_a_fresh_connection(
     monkeypatch.setattr(websocket_module, "connect", connect)
 
     await transport.subscribe_audio_clips("RINCON_1")
-    waiter: Awaitable[AudioClip] = transport.wait_for_audio_clip("clip-1")
+    playback = transport.playback("clip-1")
+    waiter: Awaitable[AudioClip] = playback.wait_until_finished()
     if wait_before_close:
         waiter = spawn(waiter)
         await asyncio.sleep(0)
     await transport.close()
     with pytest.raises(NetworkError, match="connection closed"):
         await asyncio.wait_for(waiter, timeout=1.0)
+    with pytest.raises(NetworkError, match="connection closed"):
+        await asyncio.wait_for(playback.wait_until_active(), timeout=1.0)
 
     await transport.send_command({"command": "loadAudioClip"})
     second.emit(
@@ -375,7 +413,8 @@ async def test_close_fails_clip_waiters_and_allows_a_fresh_connection(
         '{"audioClips": [{"id": "clip-2", "name": "test", '
         '"appId": "test", "status": "DONE"}]}]'
     )
-    result = await transport.wait_for_audio_clip("clip-2", timeout_seconds=1.0)
+    playback = transport.playback("clip-2")
+    result = await asyncio.wait_for(playback.wait_until_finished(), timeout=1.0)
     assert result.status == "DONE"
 
 

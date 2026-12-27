@@ -1,6 +1,7 @@
 import asyncio
 import concurrent.futures
 import threading
+import time
 from collections.abc import Awaitable, Iterator
 
 from sonosify.errors import NetworkError
@@ -12,11 +13,30 @@ _QUEUE_POLL_SECONDS = 0.25
 _CHUNKED_BODY_END = b""
 
 
-class HostedAudio:
-    def __init__(self, audio: bytes, content_type: ClipContentType) -> None:
-        self.audio = audio
+class _Audio:
+    def __init__(self, content_type: ClipContentType) -> None:
         self.content_type = content_type
         self._loop = asyncio.get_running_loop()
+        self._request_lock = threading.Lock()
+        self._requested_at: float | None = None
+
+    @property
+    def requested_at(self) -> float | None:
+        with self._request_lock:
+            return self._requested_at
+
+    def record_request_threadsafe(self) -> bool:
+        with self._request_lock:
+            if self._requested_at is not None:
+                return False
+            self._requested_at = time.monotonic()
+            return True
+
+
+class HostedAudio(_Audio):
+    def __init__(self, audio: bytes, content_type: ClipContentType) -> None:
+        super().__init__(content_type)
+        self.audio = audio
         self._fetched = asyncio.Event()
 
     @property
@@ -30,17 +50,14 @@ class HostedAudio:
         self._loop.call_soon_threadsafe(self._fetched.set)
 
 
-class StreamedAudio:
+class StreamedAudio(_Audio):
     def __init__(self, content_type: ClipContentType) -> None:
-        self.content_type = content_type
-        self._loop = asyncio.get_running_loop()
+        super().__init__(content_type)
         self._queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=_STREAM_QUEUE_SIZE)
         self._requested = asyncio.Event()
         self._unavailable = asyncio.Event()
         self._disconnected = threading.Event()
         self._closed = threading.Event()
-        self._claim_lock = threading.Lock()
-        self._claimed = False
 
     @property
     def requested(self) -> bool:
@@ -83,13 +100,7 @@ class StreamedAudio:
         self._closed.set()
         self._loop.call_soon_threadsafe(self._unavailable.set)
 
-    def claim(self) -> bool:
-        with self._claim_lock:
-            available = not self._claimed
-            self._claimed = True
-        return available
-
-    def mark_requested_threadsafe(self) -> None:
+    def mark_headers_sent_threadsafe(self) -> None:
         self._loop.call_soon_threadsafe(self._requested.set)
 
     def mark_disconnected_threadsafe(self) -> None:

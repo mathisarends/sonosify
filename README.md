@@ -163,6 +163,40 @@ of the first clip.
 If your audio plays outside of Sonos, `duck()` lowers the music meanwhile and
 `unduck()` restores it.
 
+### When does the speaker start playing?
+
+The handles from `stream_audio_clip()` and `play_audio_clip_data()` expose the
+same timing API. For example, measure the delay between the speaker requesting
+a WAV file and reporting playback:
+
+```python
+clip = await kitchen.play_audio_clip_data(wav_bytes, options=options)
+try:
+    active_at = await clip.wait_until_active(timeout_seconds=5)
+    requested_at = clip.timing.requested_at
+    if active_at is not None and requested_at is not None:
+        print(f"GET to ACTIVE: {(active_at - requested_at) * 1000:.0f} ms")
+    result = await clip.wait_until_finished(timeout_seconds=30)
+finally:
+    clip.close()
+```
+
+`clip.timing` returns an immutable `AudioClipTiming` snapshot. Its fields use
+local `time.monotonic()` seconds and stay `None` until observed.
+
+| Field | First observation |
+| --- | --- |
+| `requested_at` | HTTP GET for this clip |
+| `active_at` | The player reports `ACTIVE` for this clip ID |
+| `finished_at` | The player reports `DONE`, `DISMISSED`, `INTERRUPTED`, or `ERROR` |
+
+`wait_until_active()` returns the recorded time even if you start waiting later.
+It returns `None` if the clip ends without a reported start. When streaming,
+keep writing audio while you wait so the player can fill its buffer.
+
+The player report includes network delay. For echo cancellation, use it as
+a starting estimate and refine it against the microphone signal.
+
 ## Errors
 
 Every error that sonosify raises itself derives from `SonosifyError`. Its

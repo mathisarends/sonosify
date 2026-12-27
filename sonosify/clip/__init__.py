@@ -2,6 +2,7 @@ from .hosted import HostedAudioClip as HostedAudioClip
 from .models import (
     AudioClip as AudioClip,
     AudioClipOptions as AudioClipOptions,
+    AudioClipTiming as AudioClipTiming,
     ClipContentType as ClipContentType,
     ClipLEDBehavior as ClipLEDBehavior,
     ClipPriority as ClipPriority,

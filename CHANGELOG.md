@@ -5,6 +5,12 @@ API, and every break is listed here with its migration.
 
 ## Unreleased
 
+### Added
+
+- `AudioClipStream` and `HostedAudioClip` now offer `wait_until_active()` and a
+  `timing` snapshot. `AudioClipTiming` records the first HTTP GET, player-reported
+  start and terminal status in local monotonic seconds.
+
 ### Changed
 
 - The event subscription logs an unexpected error while it follows its group
