@@ -61,8 +61,6 @@ architecture:
 
 style:
   forbidden_class_affixes: {extend: [Api]}
-  # AGENTS.md forbids __all__, so `from .x import Y as Y` marks a re-export.
-  reexports: alias
   errors: {base: sonosify.errors.SonosifyError}
   docstring_readers:
     value: [pydantic.BaseModel]

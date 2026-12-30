@@ -173,7 +173,7 @@ paired.
 - Add or update tests for any behavior change.
 - Update `README.md` if you add, rename, or remove a public API symbol, and keep
   the exports of `sonosify/__init__.py` complete. A name is exported by importing
-  it under its own alias (`from .client import SpeakerClient as SpeakerClient`).
+  it (`from .client import SpeakerClient`) and listing it in `__all__`.
 - Record user-visible changes in `CHANGELOG.md` under `Unreleased`, with a
   migration note if they break callers.
 - Conventional, descriptive commit messages (e.g. `fix(client): ...`,

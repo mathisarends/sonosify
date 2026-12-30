@@ -5,6 +5,11 @@ API, and every break is listed here with its migration.
 
 ## Unreleased
 
+### Changed
+
+- `sonosify`, `sonosify.clip` and `sonosify.events` define `__all__`, so a star import
+  binds only the public names and no longer submodules such as `client`.
+
 ## 0.8.0 - 2026-12-27
 
 ### Added
