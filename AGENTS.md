@@ -1,8 +1,8 @@
 # Repository conventions
 
 - The supported public API is what `sonosify/__init__.py` exports. Export a name by
-  importing it under its own alias (`from .client import SpeakerClient as SpeakerClient`)
-  and do not define `__all__`. Do not export endpoint URLs, environment-variable
+  importing it (`from .client import SpeakerClient`) and listing it in `__all__`, never
+  with a same-name alias. Do not export endpoint URLs, environment-variable
   names, cache-path helpers, or similar details unless callers need them.
 - Prefix names used only in their own module with `_`. Names shared between modules
   have no prefix, and neither do modules and packages.
