@@ -157,6 +157,7 @@ workflow from `main` in GitHub Actions.
   `media.py` for hosted and streamed audio, `server.py` and `websocket.py` for I/O
 - `sonosify/events/` — event models, services, parsing, and subscriptions
 - `examples/` — small runnable scripts demonstrating the core API
+- `docs/audio-clips.md`, `docs/events.md` — guides to clips and live events
 - `docs/design-notes.md` — why the code works around players the way it does
 - `tests/` — the test suite
 
@@ -171,9 +172,10 @@ paired.
 
 - Keep pull requests focused; unrelated refactors make review harder.
 - Add or update tests for any behavior change.
-- Update `README.md` if you add, rename, or remove a public API symbol, and keep
-  the exports of `sonosify/__init__.py` complete. A name is exported by importing
-  it (`from .client import SpeakerClient`) and listing it in `__all__`.
+- Update `README.md` or the guide in `docs/` if you add, rename, or remove a
+  public API symbol, and keep the exports of `sonosify/__init__.py` complete. A
+  name is exported by importing it (`from .client import SpeakerClient`) and
+  listing it in `__all__`.
 - Record user-visible changes in `CHANGELOG.md` under `Unreleased`, with a
   migration note if they break callers.
 - Conventional, descriptive commit messages (e.g. `fix(client): ...`,
