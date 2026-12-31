@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/mathisarends/smelt/v0.41.0/docs/schema/smelt.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/mathisarends/smelt/v0.42.0/docs/schema/smelt.schema.json
 version: 5
 extends: [.smelt/base.yml]
 
@@ -68,22 +68,19 @@ style:
 
 tests:
   layout: mirror
-  mirror_exclude:
-    # Tests of the scripts in examples/, which are not part of the package.
-    - tests/examples/**
 
 docs:
   markdown: [README.md, CONTRIBUTING.md, docs/*.md]
-  budgets: {README.md: 1200, CONTRIBUTING.md: 1300, docs/*.md: 1500}
+  allow: {extend: [docs/audio-clips.md, docs/design-notes.md, docs/events.md]}
+  prose_budgets: {CONTRIBUTING.md: 1300, docs/*.md: 1500}
 
 rules:
   docs/excess-instruction-words: {max: 200}
-  docs/excess-paragraph-words: {max: 60}
   docs/missing-document-budget: on
   layout/forbidden-nested-class: on
-  layout/misplaced-local-helper: on
 
 ignore:
-  - rule: typing/untyped-dict-return
-    modules: [sonosify.clip.websocket]
-    reason: Owns the wire format; the fields of a reply depend on the command and firmware.
+  - rule: tests/misplaced-test
+    paths:
+      - tests/examples/**
+    reason: They test the scripts in examples/, which mirror no module of the package.

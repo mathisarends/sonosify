@@ -49,6 +49,7 @@ class AudioClipWebSocket:
         self._playbacks: WeakValueDictionary[str, ClipPlayback] = WeakValueDictionary()
         self._recent_clips: deque[ClipPlayback] = deque(maxlen=_MAX_CACHED_CLIP_STATES)
 
+    # smelt: ignore[typing/untyped-dict-return] -- Reply fields depend on the command and firmware.
     async def send_command(
         self,
         command: Mapping[str, Any],
@@ -95,6 +96,7 @@ class AudioClipWebSocket:
         await self._exchange(connection, subscribe.model_dump(by_alias=True))
         self._audio_clip_subscribed = True
 
+    # smelt: ignore[typing/untyped-dict-return] -- Reply fields depend on the command and firmware.
     async def _exchange(
         self,
         connection: ClientConnection,
@@ -223,6 +225,7 @@ def _encrypted_but_unauthenticated() -> ssl.SSLContext:
     return context
 
 
+# smelt: ignore[typing/untyped-dict-return] -- Body fields depend on the message type and firmware.
 def _parse_message(raw_message: str | bytes) -> tuple[_MessageHeader, _JsonObject]:
     try:
         message = json.loads(raw_message)
