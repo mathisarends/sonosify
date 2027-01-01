@@ -68,10 +68,10 @@ uv run mypy
 [smelt](https://github.com/mathisarends/smelt) checks what ruff cannot see:
 layers and their allowed dependencies, third-party imports per layer, naming and
 visibility conventions, and test quality. The policy is `smelt.yml`. It extends the
-shared settings in `.smelt/base.yml` and adds the layers of this library.
+shared settings in `.smelt/style.yml` and adds the layers of this library.
 
 ```powershell
-uv run smelt policy check --active          # whether the shared base and the skill are current
+uv run smelt style sync --check --active    # whether the House Style is current and in use
 uv run smelt check                          # the whole project, as CI does
 uv run smelt check --staged                 # only what you are about to commit
 uv run smelt explain layout/definition-order  # why a rule exists and how to fix a finding
@@ -90,12 +90,12 @@ and Pydantic models, whose docstrings end up in their JSON schema. Say it with a
 a type, or a test. What a speaker does that no name can tell belongs in
 [`docs/design-notes.md`](docs/design-notes.md).
 
-`.smelt/base.yml` and the agent skill under `.agents/skills/smelt/` are generated. Do
+`.smelt/style.yml` and the agent skill under `.agents/skills/smelt/` are generated. Do
 not edit them. To upgrade, raise the `smelt-cli` pin in `pyproject.toml`, then run:
 
 ```powershell
 uv lock
-uv run smelt policy sync
+uv run smelt style sync
 uv run smelt skill install --force
 ```
 
@@ -108,7 +108,7 @@ Running the same commands locally before pushing will catch almost everything CI
 would flag:
 
 ```powershell
-uv run smelt policy check --active
+uv run smelt style sync --check --active
 uv run ruff check --no-fix --no-fix-only
 uv run ruff format --check
 uv run smelt check

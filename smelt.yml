@@ -1,15 +1,16 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/mathisarends/smelt/v0.42.0/docs/schema/smelt.schema.json
-version: 5
-extends: [.smelt/base.yml]
+# yaml-language-server: $schema=https://raw.githubusercontent.com/mathisarends/smelt/v0.43.0/docs/schema/smelt.schema.json
+version: 6
+extends: [.smelt/style.yml]
 
 project:
-  source_roots: [.]
   root_packages: [sonosify]
+  source_roots: [.]
   test_roots: [tests]
   exclude:
     examples/**: Stand-alone scripts, each written like code of another project.
 
 architecture:
+  import_graph: {cycles: [modules]}
   layer_root: sonosify
   layers:
     # Protocol vocabulary, value objects and errors; no I/O against a player.
@@ -59,28 +60,36 @@ architecture:
       min_importers_to_export: 2
       test_access: mirrored
 
-style:
-  forbidden_class_affixes: {extend: [Api]}
-  errors: {base: sonosify.errors.SonosifyError}
-  docstring_readers:
-    value: [pydantic.BaseModel]
-    reason: Pydantic publishes a model's docstring as its JSON schema description.
-
 tests:
   layout: mirror
 
 docs:
   markdown: [README.md, CONTRIBUTING.md, docs/*.md]
-  allow: {extend: [docs/audio-clips.md, docs/design-notes.md, docs/events.md]}
-  prose_budgets: {CONTRIBUTING.md: 1300, docs/*.md: 1500}
+  allow:
+    - README.md
+    - AGENTS.md
+    - CHANGELOG.md
+    - CONTRIBUTING.md
+    - docs/audio-clips.md
+    - docs/design-notes.md
+    - docs/events.md
+    - .agents/skills/smelt/SKILL.md
+  prose_budgets: {README.md: 400, AGENTS.md: 150, CONTRIBUTING.md: 1300, docs/*.md: 1500}
 
 rules:
+  api/misplaced-dunder-all: on
+  architecture/import-cycle: on
+  complexity/inline-constructor-receiver: on
   docs/excess-instruction-words: {max: 200}
   docs/missing-document-budget: on
-  layout/forbidden-nested-class: on
+  layout/forbidden-docstring: {readers: [pydantic.BaseModel]}
+  modeling/duplicate-str-enum: on
+  modeling/forbidden-class-affix: {affixes: {extend: [Api]}}
+  modeling/prefer-domain-exception: {base: sonosify.errors.SonosifyError}
+  typing/prefer-type-statement: on
+  visibility/foreign-private-access: on
 
 ignore:
   - rule: tests/misplaced-test
-    paths:
-      - tests/examples/**
+    paths: [tests/examples/**]
     reason: They test the scripts in examples/, which mirror no module of the package.
