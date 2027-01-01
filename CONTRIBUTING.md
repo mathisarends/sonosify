@@ -19,7 +19,7 @@ mypy, smelt, pre-commit):
 uv sync --dev
 ```
 
-Install the pre-commit hooks so formatting, linting, and architecture issues are
+Install the pre-commit hooks so formatting, linting, and convention issues are
 caught before they reach CI:
 
 ```powershell
@@ -63,12 +63,11 @@ The package ships `py.typed`, so its annotations are part of the public API.
 uv run mypy
 ```
 
-## Architecture and conventions
+## Conventions
 
 [smelt](https://github.com/mathisarends/smelt) checks what ruff cannot see:
-layers and their allowed dependencies, third-party imports per layer, naming and
-visibility conventions, and test quality. The policy is `smelt.yml`. It extends the
-shared settings in `.smelt/style.yml` and adds the layers of this library.
+naming, layout and visibility conventions, import cycles, and test quality. The policy
+is `smelt.yml`. It extends the shared House Style in `.smelt/style.yml`.
 
 ```powershell
 uv run smelt style sync --check --active    # whether the House Style is current and in use
@@ -82,8 +81,7 @@ uv run smelt config show --sources          # every rule and where it is set
 There is no debt baseline: every finding is fixed. An exception needs a reason that
 states a fact about the code, either on the line
 (`# smelt: ignore[layout/definition-order] -- reason`) or, for a whole module, under
-`ignore` in `smelt.yml`. Add new modules to a layer in `smelt.yml`; a module without
-one fails the check.
+`ignore` in `smelt.yml`.
 
 The policy forbids comments, and docstrings except on protocols, abstract classes,
 and Pydantic models, whose docstrings end up in their JSON schema. Say it with a name,
