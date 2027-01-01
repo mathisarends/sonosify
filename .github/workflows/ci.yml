@@ -33,9 +33,9 @@ jobs:
         id: install
         run: uv sync --locked --dev
 
-      - name: Smelt Policy
+      - name: Smelt House Style
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: uv run --frozen smelt policy check --active
+        run: uv run --frozen smelt style sync --check --active
 
       - name: Ruff
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

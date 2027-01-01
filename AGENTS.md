@@ -12,5 +12,5 @@
   `CONTRIBUTING.md`. The skill in `.agents/skills/smelt/` explains the rules. Fix
   findings instead of weakening `smelt.yml`; a deliberate exception goes at the
   affected statement as `# smelt: ignore[family/rule] -- reason`. Never edit the skill
-  or `.smelt/base.yml`.
+  or `.smelt/style.yml`.
 - Document user-visible changes in `CHANGELOG.md` under `Unreleased`.

@@ -19,7 +19,7 @@ mypy, smelt, pre-commit):
 uv sync --dev
 ```
 
-Install the pre-commit hooks so formatting, linting, and architecture issues are
+Install the pre-commit hooks so formatting, linting, and convention issues are
 caught before they reach CI:
 
 ```powershell
@@ -63,15 +63,14 @@ The package ships `py.typed`, so its annotations are part of the public API.
 uv run mypy
 ```
 
-## Architecture and conventions
+## Conventions
 
 [smelt](https://github.com/mathisarends/smelt) checks what ruff cannot see:
-layers and their allowed dependencies, third-party imports per layer, naming and
-visibility conventions, and test quality. The policy is `smelt.yml`. It extends the
-shared settings in `.smelt/base.yml` and adds the layers of this library.
+naming, layout and visibility conventions, import cycles, and test quality. The policy
+is `smelt.yml`. It extends the shared House Style in `.smelt/style.yml`.
 
 ```powershell
-uv run smelt policy check --active          # whether the shared base and the skill are current
+uv run smelt style sync --check --active    # whether the House Style is current and in use
 uv run smelt check                          # the whole project, as CI does
 uv run smelt check --staged                 # only what you are about to commit
 uv run smelt explain layout/definition-order  # why a rule exists and how to fix a finding
@@ -82,20 +81,19 @@ uv run smelt config show --sources          # every rule and where it is set
 There is no debt baseline: every finding is fixed. An exception needs a reason that
 states a fact about the code, either on the line
 (`# smelt: ignore[layout/definition-order] -- reason`) or, for a whole module, under
-`ignore` in `smelt.yml`. Add new modules to a layer in `smelt.yml`; a module without
-one fails the check.
+`ignore` in `smelt.yml`.
 
 The policy forbids comments, and docstrings except on protocols, abstract classes,
 and Pydantic models, whose docstrings end up in their JSON schema. Say it with a name,
 a type, or a test. What a speaker does that no name can tell belongs in
 [`docs/design-notes.md`](docs/design-notes.md).
 
-`.smelt/base.yml` and the agent skill under `.agents/skills/smelt/` are generated. Do
+`.smelt/style.yml` and the agent skill under `.agents/skills/smelt/` are generated. Do
 not edit them. To upgrade, raise the `smelt-cli` pin in `pyproject.toml`, then run:
 
 ```powershell
 uv lock
-uv run smelt policy sync
+uv run smelt style sync
 uv run smelt skill install --force
 ```
 
@@ -108,7 +106,7 @@ Running the same commands locally before pushing will catch almost everything CI
 would flag:
 
 ```powershell
-uv run smelt policy check --active
+uv run smelt style sync --check --active
 uv run ruff check --no-fix --no-fix-only
 uv run ruff format --check
 uv run smelt check
